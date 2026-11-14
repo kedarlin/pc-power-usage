@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PC Power Usage</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7;
+  --surface: #fcfcfb;
+  --text-1: #0b0b0b;
+  --text-2: #52514e;
+  --muted: #898781;
+  --grid: #e1e0d9;
+  --axis: #c3c2b7;
+  --border: rgba(11, 11, 11, 0.10);
+  --s-wall: #2a78d6;
+  --s-gpu: #eb6834;
+  --s-cpu: #1baf7a;
+  --s-rest: #b5b4ac;
+  --on-rest: #0b0b0b;
+  --good: #0ca30c;
+  --critical: #d03b3b;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --page: #0d0d0d;
+    --surface: #1a1a19;
+    --text-1: #f0efec;
+    --text-2: #c3c2b7;
+    --muted: #898781;
+    --grid: #2c2c2a;
+    --axis: #383835;
+    --border: rgba(255, 255, 255, 0.10);
+    --s-wall: #3987e5;
+    --s-gpu: #d95926;
+    --s-cpu: #199e70;
+    --s-rest: #5c5b56;
+    --on-rest: #ffffff;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text-1);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 48px; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+h1 { font-size: 20px; font-weight: 600; margin: 0; }
+h2 { font-size: 15px; font-weight: 600; margin: 0; }
+.sub { color: var(--text-2); font-size: 13px; margin: 2px 0 12px; }
+.status { color: var(--text-2); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.status .icon { font-weight: 700; }
+.status.ok .icon { color: var(--good); }
+.status.bad .icon { color: var(--critical); }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 16px; }
+
+.hero-label { color: var(--text-2); }
+.hero { font-size: 52px; font-weight: 600; line-height: 1.1; margin: 4px 0 2px; }
+.hero small { font-size: 22px; font-weight: 500; color: var(--text-2); margin-left: 4px; }
+.seg { display: flex; gap: 2px; height: 28px; margin: 16px 0 8px; }
+.seg div { border-radius: 4px; display: flex; align-items: center; padding: 0 8px; color: #fff; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: visible; min-width: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--text-2); font-size: 13px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.key { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+.key.line { width: 14px; height: 2px; border-radius: 1px; }
+
+.tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 16px; }
+.tiles .card { margin: 0; }
+.tile-label { color: var(--text-2); font-size: 13px; }
+.tile-value { font-size: 28px; font-weight: 600; margin: 2px 0; }
+.tile-value small { font-size: 15px; font-weight: 500; color: var(--text-2); margin-left: 3px; }
+.tile-note { color: var(--muted); font-size: 12px; }
+@media (max-width: 760px) { .tiles { grid-template-columns: repeat(2, 1fr); } }
+
+.chart { position: relative; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.tooltip {
+  position: absolute; pointer-events: none; display: none; z-index: 2;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; font-size: 12px; color: var(--text-1); white-space: nowrap;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+}
+.tooltip .t-head { color: var(--text-2); margin-bottom: 4px; }
+.tooltip .t-row { display: flex; align-items: center; gap: 6px; }
+.tooltip .t-row b { margin-left: auto; padding-left: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--grid); }
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--text-2); font-weight: 500; font-size: 12px; }
+.table-wrap { overflow-x: auto; }
+details { margin-top: 12px; }
+summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
+.empty { color: var(--muted); padding: 24px 0; text-align: center; }
+footer { color: var(--muted); font-size: 12px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>PC power usage</h1>
+    <div id="status" class="status"><span class="icon">&#8230;</span><span id="status-text">Connecting</span></div>
+  </header>
+
+  <section class="card">
+    <div class="hero-label">Drawing from the wall now (estimated)</div>
+    <div class="hero" id="now-wall">&ndash;</div>
+    <div class="sub" id="now-sub">Waiting for the first reading&hellip;</div>
+    <div class="seg" id="now-seg" role="img" aria-label="Current power split"></div>
+    <div class="legend">
+      <span><i class="key" style="background:var(--s-gpu)"></i>GPU</span>
+      <span><i class="key" style="background:var(--s-cpu)"></i>CPU</span>
+      <span><i class="key" style="background:var(--s-rest)"></i>Rest of system + PSU loss</span>
+    </div>
+  </section>
+
+  <section class="tiles">
+    <div class="card"><div class="tile-label">Today</div><div class="tile-value" id="t-today">&ndash;</div><div class="tile-note" id="t-today-note"></div></div>
+    <div class="card"><div class="tile-label">This month</div><div class="tile-value" id="t-month">&ndash;</div><div class="tile-note" id="t-month-note"></div></div>
+    <div class="card"><div class="tile-label">Projected for this month</div><div class="tile-value" id="t-proj">&ndash;</div><div class="tile-note" id="t-proj-note"></div></div>
+    <div class="card"><div class="tile-label">Average draw today</div><div class="tile-value" id="t-avg">&ndash;</div><div class="tile-note" id="t-avg-note"></div></div>
+  </section>
+
+  <section class="card">
+    <h2>Last 30 minutes</h2>
+    <div class="sub">Watts</div>
+    <div class="legend" style="margin-bottom:10px">
+      <span><i class="key line" style="background:var(--s-wall)"></i>Whole PC (wall)</span>
+      <span><i class="key line" style="background:var(--s-gpu)"></i>GPU</span>
+      <span><i class="key line" style="background:var(--s-cpu)"></i>CPU</span>
+    </div>
+    <div class="chart" id="live-chart"><svg></svg><div class="tooltip"></div></div>
+  </section>
+
+  <section class="card">
+    <h2 id="daily-title">This month, per day</h2>
+    <div class="sub">kWh at the wall</div>
+    <div class="chart" id="daily-chart"><svg></svg><div class="tooltip"></div></div>
+    <details>
+      <summary>Show daily numbers</summary>
+      <div class="table-wrap"><table id="daily-table"></table></div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>By month</h2>
+    <div class="sub">Totals of everything logged</div>
+    <div class="table-wrap"><table id="month-table"></table></div>
+  </section>
+
+  <footer id="assumptions"></footer>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+let data = null;
+let lastOk = 0;
+const DAY_MS = 86400000;
+
+// ---------- formatting ----------
+const pad = n => String(n).padStart(2, '0');
+const dateKey = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const parseKey = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+const fmtW = w => Math.round(w) + ' W';
+function fmtKWh(x) { return x < 1 ? x.toFixed(3) : x < 10 ? x.toFixed(2) : x < 100 ? x.toFixed(1) : Math.round(x).toLocaleString(); }
+function fmtDur(hours) {
+  const mins = Math.round(hours * 60);
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return h ? h + ' h ' + m + ' m' : m + ' m';
+}
+function money(kwh) {
+  const c = data.config;
+  if (!(c.pricePerKWh > 0)) return null;
+  return (c.currency || '') + (kwh * c.pricePerKWh).toFixed(2);
+}
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const fmtTime = ms => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+const fmtTimeSec = ms => fmtTime(ms) + ':' + pad(new Date(ms).getSeconds());
+
+// Round an axis maximum up to a clean step (1, 2, 2.5, 5 x 10^n).
+function niceAxis(max, count = 4) {
+  const raw = max / count;
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const n = raw / p;
+  const step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
+  return { step, max: Math.ceil(max / step) * step };
+}
+
+// ---------- data helpers ----------
+// days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh]
+function dayMap() { const m = new Map(); for (const r of data.days) m.set(r[0], r); return m; }
+
+function monthTotals() {
+  const months = new Map();
+  for (const [date, on, cpu, gpu, wall] of data.days) {
+    const k = date.slice(0, 7);
+    const t = months.get(k) || { days: 0, on: 0, cpu: 0, gpu: 0, wall: 0 };
+    t.days++; t.on += on; t.cpu += cpu; t.gpu += gpu; t.wall += wall;
+    months.set(k, t);
+  }
+  return months;
+}
+
+// ---------- render ----------
+function render() {
+  renderNow();
+  renderTiles();
+  renderLive();
+  renderDaily();
+  renderMonths();
+  renderAssumptions();
+}
+
+function renderNow() {
+  const n = data.now;
+  const seg = $('now-seg');
+  if (!n) { seg.innerHTML = ''; return; }
+  $('now-wall').innerHTML = Math.round(n.wallW) + '<small>W</small>';
+  const parts = ['CPU ' + Math.round(n.cpuUtil) + '% busy'];
+  if (!n.gpuOk) parts.push('GPU reading unavailable');
+  parts.push('updated ' + fmtTimeSec(n.t));
+  $('now-sub').textContent = parts.join(' · ');
+
+  const rest = Math.max(0, n.wallW - n.cpuW - n.gpuW);
+  const blocks = [
+    { name: 'GPU', w: n.gpuW, color: 'var(--s-gpu)', ink: '#ffffff' },
+    { name: 'CPU (estimated)', w: n.cpuW, color: 'var(--s-cpu)', ink: '#ffffff' },
+    { name: 'Rest of system + PSU loss', w: rest, color: 'var(--s-rest)', ink: 'var(--on-rest)' },
+  ];
+  const width = seg.clientWidth;
+  seg.innerHTML = '';
+  for (const b of blocks) {
+    if (b.w <= 0) continue;
+    const share = b.w / n.wallW;
+    const el = document.createElement('div');
+    el.style.flex = share + ' 1 0';
+    el.style.background = b.color;
+    el.style.color = b.ink;
+    // Only print the value inside when it fits; the tooltip always has it.
+    const label = fmtW(b.w);
+    if (share * width >= label.length * 7.5 + 16) el.textContent = label;
+    el.title = b.name + ': ' + label + ' (' + Math.round(share * 100) + '%)';
+    seg.appendChild(el);
+  }
+  seg.setAttribute('aria-label', blocks.map(b => b.name + ' ' + fmtW(b.w)).join(', '));
+}
+
+function renderTiles() {
+  const now = new Date();
+  const todayKey = dateKey(now);
+  const days = dayMap();
+  const today = days.get(todayKey);
+  const month = monthTotals().get(todayKey.slice(0, 7));
+
+  if (today) {
+    $('t-today').innerHTML = fmtKWh(today[4]) + '<small>kWh</small>';
+    const cost = money(today[4]);
+    $('t-today-note').textContent = 'on for ' + fmtDur(today[1]) + (cost ? ' · ≈ ' + cost : '');
+    $('t-avg').innerHTML = (today[1] > 0 ? Math.round(today[4] * 1000 / today[1]) : 0) + '<small>W</small>';
+    $('t-avg-note').textContent = 'while the PC was on';
+  }
+  if (month) {
+    $('t-month').innerHTML = fmtKWh(month.wall) + '<small>kWh</small>';
+    const cost = money(month.wall);
+    $('t-month-note').textContent = 'on for ' + fmtDur(month.on) + (cost ? ' · ≈ ' + cost : '');
+  }
+
+  // Projection = average per calendar day so far (days the PC was off count as zero),
+  // measured from the 1st or from the first day ever logged, whichever is later.
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const firstLogged = data.days.length ? parseKey(data.days[0][0]) : now;
+  const start = firstLogged > monthStart ? firstLogged : monthStart;
+  const elapsedDays = (now - start) / DAY_MS;
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  if (month && elapsedDays >= 3) {
+    const proj = month.wall / elapsedDays * daysInMonth;
+    $('t-proj').innerHTML = fmtKWh(proj) + '<small>kWh</small>';
+    const cost = money(proj);
+    $('t-proj-note').textContent = 'at this month’s pace' + (cost ? ' · ≈ ' + cost : '');
+  } else {
+    $('t-proj').innerHTML = '&ndash;';
+    $('t-proj-note').textContent = 'needs 3 days of logging';
+  }
+}
+
+// ---------- live line chart ----------
+const liveSeries = [
+  { key: 'wall', name: 'Whole PC (wall)', color: 'var(--s-wall)' },
+  { key: 'gpu', name: 'GPU', color: 'var(--s-gpu)' },
+  { key: 'cpu', name: 'CPU', color: 'var(--s-cpu)' },
+];
+let liveGeom = null;
+let liveHoverX = null;
+
+function renderLive() {
+  const box = $('live-chart');
+  const svg = box.querySelector('svg');
+  const h = data.history;
+  const W = box.clientWidth, H = 240;
+  const m = { l: 40, r: 64, t: 10, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const x1 = data.now ? data.now.t : Date.now();
+  const x0 = x1 - 30 * 60 * 1000;
+  const ax = niceAxis(Math.max(50, ...h.wall));
+  const X = t => m.l + (t - x0) / (x1 - x0) * iw;
+  const Y = v => m.t + ih - v / ax.max * ih;
+  const gapMs = data.config.sampleSeconds * 1000 * 3;
+
+  let s = '';
+  for (let v = 0; v <= ax.max + 1e-9; v += ax.step) {
+    const y = Y(v);
+    s += `<line x1="${m.l}" x2="${m.l + iw}" y1="${y}" y2="${y}" stroke="${v === 0 ? 'var(--axis)' : 'var(--grid)'}" stroke-width="1"/>`;
+    s += `<text x="${m.l - 8}" y="${y + 4}" text-anchor="end">${Math.round(v)}</text>`;
+  }
+  // Time labels on 5-minute marks.
+  const first = Math.ceil(x0 / 300000) * 300000;
+  for (let t = first; t <= x1; t += 300000) {
+    const x = X(t);
+    if (x < m.l + 16 || x > m.l + iw - 16) continue;
+    s += `<text x="${x}" y="${H - 6}" text-anchor="middle">${fmtTime(t)}</text>`;
+  }
+
+  if (h.t.length === 0) {
+    s += `<text x="${m.l + iw / 2}" y="${m.t + ih / 2}" text-anchor="middle">Waiting for readings&hellip;</text>`;
+  }
+  // Lines; a gap (PC asleep, logger restarted) breaks the line instead of bridging it.
+  for (const ser of [...liveSeries].reverse()) {
+    let d = '';
+    for (let i = 0; i < h.t.length; i++) {
+      const cmd = i === 0 || h.t[i] - h.t[i - 1] > gapMs ? 'M' : 'L';
+      d += cmd + X(h.t[i]).toFixed(1) + ',' + Y(h[ser.key][i]).toFixed(1);
+    }
+    s += `<path d="${d}" fill="none" stroke="${ser.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }
+  // End dots and end labels; labels only when they don't collide (legend + tooltip cover the rest).
+  const last = h.t.length - 1;
+  if (last >= 0) {
+    const ends = liveSeries.map(ser => ({ ser, y: Y(h[ser.key][last]), v: h[ser.key][last] }));
+    for (const e of ends) {
+      s += `<circle cx="${X(h.t[last])}" cy="${e.y}" r="4" fill="${e.ser.color}" stroke="var(--surface)" stroke-width="2"/>`;
+    }
+    const ys = ends.map(e => e.y).sort((a, b) => a - b);
+    const clear = ys.every((y, i) => i === 0 || y - ys[i - 1] >= 14);
+    if (clear) {
+      for (const e of ends) {
+        s += `<text x="${X(h.t[last]) + 10}" y="${e.y + 4}" style="fill:var(--text-2)">${fmtW(e.v)}</text>`;
+      }
+    }
+  }
+  s += `<g class="hover"></g>`;
+  s += `<rect x="${m.l}" y="${m.t}" width="${iw}" height="${ih}" fill="transparent"/>`;
+
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('height', H);
+  svg.innerHTML = s;
+  liveGeom = { X, Y, m, iw, ih, x0, x1 };
+  svg.querySelector('rect').addEventListener('mousemove', e => {
+    liveHoverX = e.clientX - svg.getBoundingClientRect().left;
+    drawLiveHover();
+  });
+  svg.querySelector('rect').addEventListener('mouseleave', () => { liveHoverX = null; drawLiveHover(); });
+  drawLiveHover();
+}
+
+function drawLiveHover() {
+  const box = $('live-chart');
+  const g = box.querySelector('g.hover');
+  const tip = box.querySelector('.tooltip');
+  const h = data.history;
+  if (liveHoverX === null || !liveGeom || h.t.length === 0) { g.innerHTML = ''; tip.style.display = 'none'; return; }
+  const { X, Y, m, ih, x0, x1, iw } = liveGeom;
+  const t = x0 + (liveHoverX - m.l) / iw * (x1 - x0);
+  let i = 0;
+  for (let j = 1; j < h.t.length; j++) if (Math.abs(h.t[j] - t) < Math.abs(h.t[i] - t)) i = j;
+  const x = X(h.t[i]);
+  let s = `<line x1="${x}" x2="${x}" y1="${m.t}" y2="${m.t + ih}" stroke="var(--axis)" stroke-width="1"/>`;
+  for (const ser of liveSeries) {
+    s += `<circle cx="${x}" cy="${Y(h[ser.key][i])}" r="4" fill="${ser.color}" stroke="var(--surface)" stroke-width="2"/>`;
+  }
+  g.innerHTML = s;
+  tip.innerHTML = `<div class="t-head">${fmtTimeSec(h.t[i])}</div>` + liveSeries.map(ser =>
+    `<div class="t-row"><i class="key line" style="background:${ser.color}"></i>${ser.name}<b>${fmtW(h[ser.key][i])}</b></div>`).join('');
+  tip.style.display = 'block';
+  const left = x + 14 + tip.offsetWidth > box.clientWidth ? x - 14 - tip.offsetWidth : x + 14;
+  tip.style.left = left + 'px';
+  tip.style.top = (m.t + 8) + 'px';
+}
+
+// ---------- daily bar chart ----------
+function renderDaily() {
+  const box = $('daily-chart');
+  const svg = box.querySelector('svg');
+  const tip = box.querySelector('.tooltip');
+  const now = new Date();
+  const y = now.getFullYear(), mo = now.getMonth();
+  const n = new Date(y, mo + 1, 0).getDate();
+  const days = dayMap();
+  $('daily-title').textContent = MONTHS[mo] + ' ' + y + ', per day';
+
+  const vals = [];
+  for (let d = 1; d <= n; d++) vals.push(days.get(dateKey(new Date(y, mo, d))) || null);
+  const W = box.clientWidth, H = 200;
+  const m = { l: 40, r: 8, t: 10, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const ax = niceAxis(Math.max(0.5, ...vals.map(v => v ? v[4] : 0)));
+  const Y = v => m.t + ih - v / ax.max * ih;
+  const band = iw / n;
+  const bw = Math.max(2, Math.min(24, band - 2));
+
+  let s = '';
+  for (let v = 0; v <= ax.max + 1e-9; v += ax.step) {
+    const yy = Y(v);
+    s += `<line x1="${m.l}" x2="${m.l + iw}" y1="${yy}" y2="${yy}" stroke="${v === 0 ? 'var(--axis)' : 'var(--grid)'}" stroke-width="1"/>`;
+    s += `<text x="${m.l - 8}" y="${yy + 4}" text-anchor="end">${+v.toFixed(2)}</text>`;
+  }
+  vals.forEach((r, i) => {
+    const cx = m.l + band * i + band / 2;
+    const day = i + 1;
+    if (day === 1 || day % 5 === 0) s += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${day}</text>`;
+    if (!r || r[4] <= 0) return;
+    const top = Y(r[4]), x = cx - bw / 2, bh = m.t + ih - top;
+    const rr = Math.min(4, bh, bw / 2);
+    // Rounded at the data end, square at the baseline.
+    s += `<path d="M${x},${top + bh} V${top + rr} Q${x},${top} ${x + rr},${top} H${x + bw - rr} Q${x + bw},${top} ${x + bw},${top + rr} V${top + bh} Z" fill="var(--s-wall)"/>`;
+  });
+  // Hit targets: the whole column, so thin bars are still easy to hover.
+  vals.forEach((r, i) => {
+    s += `<rect data-i="${i}" x="${m.l + band * i}" y="${m.t}" width="${band}" height="${ih}" fill="transparent"/>`;
+  });
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('height', H);
+  svg.innerHTML = s;
+
+  svg.querySelectorAll('rect[data-i]').forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      const i = +el.dataset.i, r = vals[i];
+      const d = new Date(y, mo, i + 1);
+      let html = `<div class="t-head">${DAYS[d.getDay()]} ${i + 1} ${MONTHS[mo]}</div>`;
+      if (!r) html += '<div>No data</div>';
+      else {
+        const cost = money(r[4]);
+        html += `<div class="t-row"><i class="key" style="background:var(--s-wall)"></i>Wall<b>${fmtKWh(r[4])} kWh</b></div>` +
+          `<div class="t-row">GPU<b>${fmtKWh(r[3])} kWh</b></div><div class="t-row">CPU<b>${fmtKWh(r[2])} kWh</b></div>` +
+          `<div class="t-row">On for<b>${fmtDur(r[1])}</b></div>` + (cost ? `<div class="t-row">Cost<b>≈ ${cost}</b></div>` : '');
+      }
+      tip.innerHTML = html;
+      tip.style.display = 'block';
+      const cx = m.l + band * i + band / 2;
+      tip.style.left = (cx + 14 + tip.offsetWidth > W ? cx - 14 - tip.offsetWidth : cx + 14) + 'px';
+      tip.style.top = m.t + 'px';
+    });
+    el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  });
+
+  // Table view of the same numbers.
+  const showCost = data.config.pricePerKWh > 0;
+  let t = '<tr><th>Date</th><th>On for</th><th>CPU kWh</th><th>GPU kWh</th><th>Wall kWh</th>' + (showCost ? '<th>Cost</th>' : '') + '</tr>';
+  vals.forEach((r, i) => {
+    if (!r) return;
+    t += `<tr><td>${i + 1} ${MONTHS[mo]}</td><td>${fmtDur(r[1])}</td><td>${fmtKWh(r[2])}</td><td>${fmtKWh(r[3])}</td><td>${fmtKWh(r[4])}</td>` +
+      (showCost ? `<td>${money(r[4])}</td>` : '') + '</tr>';
+  });
+  $('daily-table').innerHTML = t;
+}
+
+// ---------- monthly table ----------
+function renderMonths() {
+  const months = [...monthTotals().entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  const el = $('month-table');
+  if (!months.length) { el.innerHTML = '<tr><td class="empty">Nothing logged yet</td></tr>'; return; }
+  const showCost = data.config.pricePerKWh > 0;
+  let s = '<tr><th>Month</th><th>Days logged</th><th>Hours on</th><th>CPU kWh</th><th>GPU kWh</th><th>Wall kWh</th>' + (showCost ? '<th>Cost</th>' : '') + '</tr>';
+  for (const [k, t] of months) {
+    const [yy, mm] = k.split('-').map(Number);
+    s += `<tr><td>${MONTHS[mm - 1]} ${yy}</td><td>${t.days}</td><td>${t.on.toFixed(1)}</td><td>${fmtKWh(t.cpu)}</td><td>${fmtKWh(t.gpu)}</td><td><b>${fmtKWh(t.wall)}</b></td>` +
+      (showCost ? `<td>${money(t.wall)}</td>` : '') + '</tr>';
+  }
+  el.innerHTML = s;
+}
+
+function renderAssumptions() {
+  const c = data.config;
+  $('assumptions').innerHTML =
+    'These are estimates. GPU power is measured by the NVIDIA driver. CPU power is estimated from CPU usage, ' +
+    `between ${c.cpuIdleWatts} W idle and ${c.cpuMaxWatts} W at full load. The rest of the system ` +
+    `(motherboard, RAM, drives, fans) is assumed to draw ${c.otherWatts} W, and the power supply is assumed to be ` +
+    `${Math.round(c.psuEfficiency * 100)}% efficient. The monitor is not included. Change these in config.json.` +
+    (c.pricePerKWh > 0 ? '' : ' Set PricePerKWh and Currency there to see costs.');
+}
+
+// ---------- polling & status ----------
+function updateStatus() {
+  const el = $('status');
+  const fresh = lastOk && Date.now() - lastOk < (data ? data.config.sampleSeconds : 5) * 3000;
+  el.className = 'status ' + (fresh ? 'ok' : lastOk ? 'bad' : '');
+  el.querySelector('.icon').innerHTML = fresh ? '&#9679;' : lastOk ? '&#10005;' : '&#8230;';
+  $('status-text').textContent = fresh ? 'Live' : lastOk ? 'Not updating. Is the logger running?' : 'Connecting';
+}
+
+async function poll() {
+  try {
+    const r = await fetch('/api/live', { cache: 'no-store' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    data = await r.json();
+    lastOk = Date.now();
+    render();
+  } catch (e) { /* status shows it */ }
+  updateStatus();
+  setTimeout(poll, (data ? data.config.sampleSeconds : 5) * 1000);
+}
+
+setInterval(updateStatus, 1000);
+window.addEventListener('resize', () => { if (data) render(); });
+poll();
+</script>
+</body>
+</html>

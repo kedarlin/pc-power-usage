@@ -1,0 +1,10 @@
+{
+  "Port": 47800,
+  "SampleSeconds": 5,
+  "CpuIdleWatts": 25,
+  "CpuMaxWatts": 88,
+  "OtherWatts": 40,
+  "PsuEfficiency": 0.88,
+  "PricePerKWh": 0,
+  "Currency": ""
+}

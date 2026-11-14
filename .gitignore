@@ -1,0 +1,5 @@
+# Your own settings (copied from config.example.json by install.ps1)
+config.json
+
+# Your recorded usage and logs
+data/
