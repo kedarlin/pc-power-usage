@@ -8,7 +8,7 @@
 
   Started hidden at logon by the Startup shortcut that install.ps1 creates.
   Settings live in config.json; edits are picked up within ~30 seconds (except Port,
-  which needs a restart).
+  which needs a restart). Price and bill period can also be set from the dashboard.
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -48,19 +48,52 @@ $stopEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threadi
 # ---- config -------------------------------------------------------------------------------
 
 $DefaultConfig = [ordered]@{
-    Port          = 47800
-    SampleSeconds = 5
-    CpuIdleWatts  = 25
-    CpuMaxWatts   = 88
-    OtherWatts    = 40
-    PsuEfficiency = 0.88
-    PricePerKWh   = 0
-    Currency      = ''
+    Port            = 47800
+    SampleSeconds   = 5
+    CpuIdleWatts    = 25
+    CpuMaxWatts     = 88
+    OtherWatts      = 40
+    PsuEfficiency   = 0.88
+    Currency        = ''
+    BillCycleStart  = ''   # start date of any bill period ('' = calendar months)
+    BillCycleMonths = 1    # 1 = monthly bills, 2 = every two months
+}
+# Prices is a list of @{ From = 'yyyy-MM-dd' or ''; Rate = price per kWh }, sorted by From.
+# Each price applies from its date onwards; the first one also covers every earlier day.
+$NumericKeys = @('Port', 'SampleSeconds', 'CpuIdleWatts', 'CpuMaxWatts', 'OtherWatts', 'PsuEfficiency', 'BillCycleMonths')
+$MaxCurrencyLength = 10
+
+function Test-DateKey([string]$Text) {
+    $d = [DateTime]::MinValue
+    [DateTime]::TryParseExact($Text, 'yyyy-MM-dd', $Inv, [Globalization.DateTimeStyles]::None, [ref]$d)
+}
+
+# Validates and sorts a price list (from config.json or the dashboard). Throws a readable
+# message on the first bad entry.
+function ConvertTo-PriceList($Items) {
+    $list = @()
+    foreach ($item in @($Items)) {
+        if ($null -eq $item) { continue }
+        $from = [string]$item.From
+        if ($from -ne '' -and -not (Test-DateKey $from)) { throw "price start date '$from' is not a valid date" }
+        $rate = 0.0
+        if (-not [double]::TryParse([string]$item.Rate, [Globalization.NumberStyles]::Float, $Inv, [ref]$rate) -or
+            $rate -lt 0 -or $rate -gt 1e6) { throw "price '$($item.Rate)' is not a valid number" }
+        $list += @{ From = $from; Rate = $rate }
+    }
+    if ($list.Count -gt 100) { throw 'too many prices (100 at most)' }
+    $sorted = @($list | Sort-Object { $_.From })
+    for ($i = 1; $i -lt $sorted.Count; $i++) {
+        if ($sorted[$i].From -eq $sorted[$i - 1].From) { throw "two prices start on the same day ($($sorted[$i].From))" }
+    }
+    $sorted
 }
 
 function Read-Config {
     $cfg = @{}
     foreach ($k in $DefaultConfig.Keys) { $cfg[$k] = $DefaultConfig[$k] }
+    $cfg.Prices = @()
+    $json = $null
     if (Test-Path $ConfigPath) {
         try {
             $json = [IO.File]::ReadAllText($ConfigPath) | ConvertFrom-Json
@@ -69,18 +102,63 @@ function Read-Config {
             }
         } catch { Write-Log "config.json could not be read, using defaults: $_" }
     }
-    foreach ($k in @($DefaultConfig.Keys)) {
-        if ($k -eq 'Currency') { $cfg[$k] = [string]$cfg[$k]; continue }
+    foreach ($k in $NumericKeys) {
         try { $cfg[$k] = [double]$cfg[$k] } catch { $cfg[$k] = [double]$DefaultConfig[$k] }
     }
     $cfg.Port = [int]$cfg.Port
     if ($cfg.SampleSeconds -lt 1) { $cfg.SampleSeconds = 1.0 }
     if ($cfg.PsuEfficiency -le 0.5 -or $cfg.PsuEfficiency -gt 1) { $cfg.PsuEfficiency = 0.88 }
+    $cfg.BillCycleMonths = if ($cfg.BillCycleMonths -eq 2) { 2 } else { 1 }
+    $cfg.BillCycleStart = [string]$cfg.BillCycleStart
+    if ($cfg.BillCycleStart -ne '' -and -not (Test-DateKey $cfg.BillCycleStart)) {
+        Write-Log "config.json: BillCycleStart '$($cfg.BillCycleStart)' is not a yyyy-MM-dd date, using calendar months"
+        $cfg.BillCycleStart = ''
+    }
+    # The currency is shown inside the dashboard's HTML, so keep it to plain characters.
+    $cfg.Currency = ([string]$cfg.Currency) -replace '[<>&"\\\x00-\x1f]', ''
+    if ($cfg.Currency.Length -gt $MaxCurrencyLength) { $cfg.Currency = $cfg.Currency.Substring(0, $MaxCurrencyLength) }
+
+    if ($json -and $null -ne $json.Prices) {
+        try { $cfg.Prices = @(ConvertTo-PriceList $json.Prices) } catch { Write-Log "config.json: Prices ignored, $_" }
+    } elseif ($json -and $null -ne $json.PricePerKWh) {
+        # Older config files had one price for everything.
+        $old = 0.0
+        if ([double]::TryParse([string]$json.PricePerKWh, [Globalization.NumberStyles]::Float, $Inv, [ref]$old) -and $old -gt 0) {
+            $cfg.Prices = @(@{ From = ''; Rate = $old })
+        }
+    }
     $cfg
 }
 
 function Get-ConfigStamp {
     if (Test-Path $ConfigPath) { (Get-Item $ConfigPath).LastWriteTimeUtc } else { [DateTime]::MinValue }
+}
+
+# Shortest text that reads back as the same number, always with '.' as the decimal point.
+function JsonNum([double]$Value) { $Value.ToString('R', $Inv) }
+
+# Writes config.json by hand (rather than ConvertTo-Json) so it stays tidy for people who edit it.
+function Write-Config($Cfg) {
+    $prices = @($Cfg.Prices | ForEach-Object { '    { "From": "' + $_.From + '", "Rate": ' + (JsonNum $_.Rate) + ' }' })
+    $pricesJson = if ($prices.Count) { "[`r`n" + ($prices -join ",`r`n") + "`r`n  ]" } else { '[]' }
+    $text = @(
+        '{'
+        '  "Port": ' + $Cfg.Port + ','
+        '  "SampleSeconds": ' + (JsonNum $Cfg.SampleSeconds) + ','
+        '  "CpuIdleWatts": ' + (JsonNum $Cfg.CpuIdleWatts) + ','
+        '  "CpuMaxWatts": ' + (JsonNum $Cfg.CpuMaxWatts) + ','
+        '  "OtherWatts": ' + (JsonNum $Cfg.OtherWatts) + ','
+        '  "PsuEfficiency": ' + (JsonNum $Cfg.PsuEfficiency) + ','
+        '  "Currency": ' + (ConvertTo-JsonString $Cfg.Currency) + ','
+        '  "Prices": ' + $pricesJson + ','
+        '  "BillCycleStart": "' + $Cfg.BillCycleStart + '",'
+        '  "BillCycleMonths": ' + $Cfg.BillCycleMonths
+        '}'
+    ) -join "`r`n"
+    # Same write-then-swap as daily.csv. [NullString]::Value, not $null: PowerShell would pass "".
+    $tmp = "$ConfigPath.tmp"
+    [IO.File]::WriteAllText($tmp, $text + "`r`n")
+    if (Test-Path $ConfigPath) { [IO.File]::Replace($tmp, $ConfigPath, [NullString]::Value) } else { [IO.File]::Move($tmp, $ConfigPath) }
 }
 
 $cfg      = Read-Config
@@ -229,8 +307,10 @@ function Get-LiveJson {
     }
     $config = '{"sampleSeconds":' + (Num $cfg.SampleSeconds 0) + ',"cpuIdleWatts":' + (Num $cfg.CpuIdleWatts 1) +
               ',"cpuMaxWatts":' + (Num $cfg.CpuMaxWatts 1) + ',"otherWatts":' + (Num $cfg.OtherWatts 1) +
-              ',"psuEfficiency":' + (Num $cfg.PsuEfficiency 3) + ',"pricePerKWh":' + (Num $cfg.PricePerKWh 4) +
-              ',"currency":' + (ConvertTo-JsonString $cfg.Currency) + '}'
+              ',"psuEfficiency":' + (Num $cfg.PsuEfficiency 3) +
+              ',"currency":' + (ConvertTo-JsonString $cfg.Currency) +
+              ',"prices":[' + (@($cfg.Prices | ForEach-Object { '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + '}' }) -join ',') + ']' +
+              ',"billCycleStart":"' + $cfg.BillCycleStart + '","billCycleMonths":' + $cfg.BillCycleMonths + '}'
     $history = '{"t":' + (ConvertTo-JsonArray $histT 0) + ',"cpu":' + (ConvertTo-JsonArray $histCpu 1) +
                ',"gpu":' + (ConvertTo-JsonArray $histGpu 1) + ',"wall":' + (ConvertTo-JsonArray $histWall 1) + '}'
     $rows = foreach ($key in ($Days.Keys | Sort-Object)) {
@@ -252,12 +332,65 @@ function Send-Response($Context, [string]$Body, [string]$ContentType, [int]$Stat
     $res.Close()
 }
 
+function Send-Error($Context, [int]$Status, [string]$Message) {
+    Send-Response $Context ('{"error":' + (ConvertTo-JsonString $Message) + '}') 'application/json; charset=utf-8' $Status
+}
+
+# POST /api/settings from the dashboard's Settings dialog: price list, currency and bill period.
+#
+# "Localhost only" does not mean "only our page": any website open in the browser can send
+# requests to localhost. Two checks keep other sites from changing settings:
+#   - the body must be sent as application/json. A browser won't let another site send that
+#     without first asking this server's permission (a CORS preflight), which we never give;
+#   - if the browser says where the request came from (Origin), it must be this dashboard.
+function Save-Settings($Context) {
+    $req = $Context.Request
+    if ($req.HttpMethod -ne 'POST') { Send-Error $Context 405 'use POST'; return }
+    if (-not ([string]$req.ContentType).StartsWith('application/json')) { Send-Error $Context 415 'send JSON'; return }
+    $origin = $req.Headers['Origin']
+    if ($origin -and $origin -ne "http://localhost:$($cfg.Port)") { Send-Error $Context 403 'not allowed from this page'; return }
+    if ($req.ContentLength64 -gt 65536) { Send-Error $Context 413 'too large'; return }
+
+    try {
+        $reader = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
+        $in = $reader.ReadToEnd() | ConvertFrom-Json
+        $reader.Close()
+    } catch { Send-Error $Context 400 'could not read the settings sent'; return }
+
+    try {
+        $currency = [string]$in.currency
+        if ($currency.Length -gt $MaxCurrencyLength) { throw "currency is longer than $MaxCurrencyLength characters" }
+        if ($currency -match '[<>&"\\\x00-\x1f]') { throw 'currency can''t contain < > & " or \' }
+        $start = [string]$in.billCycleStart
+        if ($start -ne '' -and -not (Test-DateKey $start)) { throw "bill start date '$start' is not a valid date" }
+        $months = [string]$in.billCycleMonths
+        if ($months -ne '1' -and $months -ne '2') { throw 'bill period must be 1 or 2 months' }
+        $prices = @(ConvertTo-PriceList $in.prices)
+    } catch { Send-Error $Context 400 "$($_.Exception.Message)"; return }
+
+    $new = $cfg.Clone()
+    $new.Currency = $currency
+    $new.BillCycleStart = $start
+    $new.BillCycleMonths = [int]$months
+    $new.Prices = $prices
+    try { Write-Config $new } catch {
+        Write-Log "could not save config.json: $_"
+        Send-Error $Context 500 'could not save config.json (is it open in another program?)'
+        return
+    }
+    $script:cfg = Read-Config
+    $script:cfgStamp = Get-ConfigStamp
+    Write-Log 'settings saved from the dashboard'
+    Send-Response $Context '{"ok":true}' 'application/json; charset=utf-8'
+}
+
 function Invoke-Request($Context) {
     try {
         switch ($Context.Request.Url.AbsolutePath) {
-            '/'         { Send-Response $Context ([IO.File]::ReadAllText((Join-Path $Root 'dashboard.html'))) 'text/html; charset=utf-8' }
-            '/api/live' { Send-Response $Context (Get-LiveJson) 'application/json; charset=utf-8' }
-            default     { Send-Response $Context 'Not found' 'text/plain; charset=utf-8' 404 }
+            '/'             { Send-Response $Context ([IO.File]::ReadAllText((Join-Path $Root 'dashboard.html'))) 'text/html; charset=utf-8' }
+            '/api/live'     { Send-Response $Context (Get-LiveJson) 'application/json; charset=utf-8' }
+            '/api/settings' { Save-Settings $Context }
+            default         { Send-Response $Context 'Not found' 'text/plain; charset=utf-8' 404 }
         }
     } catch {
         Write-Log "request failed: $_"

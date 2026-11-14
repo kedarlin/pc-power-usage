@@ -5,6 +5,8 @@
   "CpuMaxWatts": 88,
   "OtherWatts": 40,
   "PsuEfficiency": 0.88,
-  "PricePerKWh": 0,
-  "Currency": ""
+  "Currency": "",
+  "Prices": [],
+  "BillCycleStart": "",
+  "BillCycleMonths": 1
 }

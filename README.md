@@ -6,11 +6,30 @@ with a live dashboard in your browser at **http://localhost:47800/**.
 - Runs quietly in the background from logon, with no admin rights and nothing to install
   beyond what ships with Windows.
 - Keeps daily totals (hours on, CPU / GPU / wall kWh) in a plain CSV you can open in Excel.
-- Shows live watts, a 30-minute chart and per-day history, plus cost if you set a price.
+- Shows live watts, a 30-minute chart and per-day history.
+- Set your electricity price and the dashboard shows your **bill building up live** for your
+  real billing period (monthly or every 2 months), with a projection for the whole period.
 
 > It's an **estimate**. GPU power is measured by the NVIDIA driver; CPU and the rest of the
 > system are modelled. For exact figures use a plug-in wall power meter, which is also
 > the best way to tune the settings below.
+
+## Privacy: fully offline
+
+- **Nothing leaves your PC.** The logger makes no internet connections: no accounts,
+  no telemetry or analytics, no update checks. It works the same with the network unplugged.
+- **The dashboard loads nothing from outside.** No web fonts, CDNs or tracking scripts. The
+  page only talks to the logger on your own machine.
+- **Your data stays in this folder**: `data\` (daily totals and log) and `config.json` (your
+  settings and prices). Both are git-ignored, so they can't be committed or pushed by accident.
+- **No admin rights or drivers.** It reads Windows' own performance counters and the NVIDIA
+  driver's `nvidia-smi` tool. Nothing is installed at system level.
+- **Other devices can't reach the dashboard by default.** The server only answers requests
+  addressed to `localhost`, and Windows Firewall blocks incoming connections to its port
+  unless you add a rule to allow it. Don't add one: the dashboard has no login.
+
+It's a handful of plain-text scripts, so you can check all of this yourself: there are no
+internet addresses anywhere in the code.
 
 ## Requirements
 
@@ -32,9 +51,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 2. adds a shortcut to your Startup folder (`shell:startup`) so the logger starts at every logon,
 3. starts the logger now and opens the dashboard.
 
-Then edit `config.json` for your hardware and electricity price (see [Settings](#settings)
-and [Tuning it for your PC](#tuning-it-for-your-pc)).
-Changes are picked up within about 30 seconds.
+Then:
+
+- click **Settings** on the dashboard to enter your electricity price and bill period
+  (see [Your electricity bill](#your-electricity-bill)),
+- edit `config.json` for your hardware (see [Settings](#settings) and
+  [Tuning it for your PC](#tuning-it-for-your-pc)). Changes are picked up within about 30 seconds.
 
 To stop it and remove it from logon (your recorded data is kept):
 
@@ -52,17 +74,41 @@ falls back to its default.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `PricePerKWh` / `Currency` | `0` / `""` | set these to see costs, e.g. `8` and `"Rs "` |
 | `CpuIdleWatts` / `CpuMaxWatts` | `25` / `88` | CPU estimate range. Set the max to your CPU's power limit (88 W = Ryzen 5 7500F) |
 | `OtherWatts` | `40` | allowance for motherboard, RAM, drives, fans and anything else inside the case |
 | `PsuEfficiency` | `0.88` | depends on your PSU's 80 PLUS rating |
-
-See [Tuning it for your PC](#tuning-it-for-your-pc) for how to find the right values.
 | `SampleSeconds` | `5` | how often to take a reading |
 | `Port` | `47800` | dashboard port (needs a restart: run `uninstall.ps1` then `install.ps1`) |
+| `Currency` | `""` | shown before amounts, e.g. `"Rs "` |
+| `Prices` | `[]` | price history, e.g. `[{ "From": "", "Rate": 8 }, { "From": "2027-04-01", "Rate": 9 }]` |
+| `BillCycleStart` | `""` | start date (`yyyy-MM-dd`) of any bill period; empty = calendar months |
+| `BillCycleMonths` | `1` | `1` for monthly bills, `2` for bills every two months |
 
-Cost is calculated from the current price for all past days, so changing the price
-updates the whole history.
+See [Tuning it for your PC](#tuning-it-for-your-pc) for how to find the right hardware values.
+The last four are easiest to set from the dashboard's **Settings** button.
+
+## Your electricity bill
+
+Click **Settings** on the dashboard and enter:
+
+- **Price per kWh** (one "unit" on an electricity bill). If your tariff has slabs, use the
+  rate of the **highest slab** your home reaches. The PC's units come on top of everything
+  else in the house, so that's the rate they're actually charged at. Leave out fixed charges,
+  which you'd pay anyway.
+- **Bill period:** the start date of any bill (e.g. the last meter-reading date) and whether
+  you're billed every month or every 2 months. Leave the date empty for calendar months.
+
+The dashboard then shows the bill building up live: cost so far this period, a projected
+bill for the whole period, and what the PC costs per hour right now. The history table
+gives one row per bill period.
+
+**Price changes don't rewrite history.** When your tariff changes, add the new price from the
+date it starts: each day is costed at the price that applied on that day. The first price
+also covers any days logged before it.
+
+A start day that a month doesn't have (e.g. the 31st) falls on the last day of that month.
+Days are counted from midnight, so a period can be off from your meter reading by a few
+hours, which makes little difference to the total.
 
 ## Tuning it for your PC
 
@@ -200,9 +246,17 @@ If `daily.csv` is open in Excel the save is retried until it's closed.
 - **Sampling:** CPU usage comes from the `% Processor Utility` performance counter (the same
   figure Task Manager shows), and GPU power from `nvidia-smi`. A gap of more than
   4 x `SampleSeconds` between samples is treated as sleep and not billed.
-- **Dashboard server:** `System.Net.HttpListener` on `http://localhost:<Port>/`, reachable
-  from this PC only. Routes: `/` (the page) and `/api/live` (JSON: current reading,
-  config, last 30 min of samples, all daily totals).
+- **Dashboard server:** `System.Net.HttpListener` on `http://localhost:<Port>/`. Windows
+  listens on all network adapters but only passes on requests addressed to `localhost`, and
+  the firewall blocks other devices by default (see [Privacy](#privacy-fully-offline)). Routes: `/` (the page), `/api/live` (JSON: current reading,
+  config, last 30 min of samples, all daily totals) and `POST /api/settings` (saves price,
+  currency and bill period to `config.json`).
+- **Why the settings endpoint is picky:** "localhost only" doesn't stop *other websites* open
+  in your browser from sending requests to `localhost`. So `/api/settings` only accepts a JSON
+  body (another site can't send that without the server's permission, which it never gives)
+  and rejects requests whose `Origin` header isn't the dashboard itself.
+- **Costs are worked out in the dashboard**, not the logger: `daily.csv` only stores energy,
+  and the page applies each day's price and groups days into bill periods.
 - **Clean stop:** `uninstall.ps1` sets a named event (`Local\PowerUsageLoggerStop`); the
   logger saves and exits. If it doesn't respond within 5 s it is killed.
 

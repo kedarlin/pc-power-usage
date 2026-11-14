@@ -99,6 +99,43 @@ details { margin-top: 12px; }
 summary { cursor: pointer; color: var(--text-2); font-size: 13px; }
 .empty { color: var(--muted); padding: 24px 0; text-align: center; }
 footer { color: var(--muted); font-size: 12px; line-height: 1.6; }
+
+.card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.bill-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 12px; }
+.bill-main { font-size: 40px; font-weight: 600; line-height: 1.1; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+.bill-stats .tile-value { font-variant-numeric: tabular-nums; }
+.progress { height: 6px; border-radius: 3px; background: var(--grid); margin-top: 16px; overflow: hidden; }
+.progress div { height: 100%; background: var(--s-wall); border-radius: 3px; }
+@media (max-width: 760px) { .bill-stats { grid-template-columns: 1fr 1fr; } .bill-stats > :first-child { grid-column: 1 / -1; } }
+
+button, .btn {
+  font: inherit; font-size: 13px; color: var(--text-1); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; cursor: pointer;
+}
+button:hover { border-color: var(--axis); }
+button.primary { background: var(--s-wall); border-color: var(--s-wall); color: #fff; font-weight: 600; }
+button.link { border: none; background: none; padding: 2px 4px; color: var(--text-2); }
+input, select {
+  font: inherit; font-size: 14px; color: var(--text-1); background: var(--page);
+  border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; min-width: 0;
+}
+input:focus, select:focus, button:focus-visible { outline: 2px solid var(--s-wall); outline-offset: 1px; }
+
+dialog {
+  width: calc(100% - 32px); max-width: 540px; max-height: calc(100% - 32px); overflow: auto;
+  background: var(--surface); color: var(--text-1); border: 1px solid var(--border);
+  border-radius: 12px; padding: 20px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.25);
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
+.help { color: var(--text-2); font-size: 12.5px; margin: 4px 0 10px; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--text-2); }
+.row { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+.row .field { flex: 1 1 120px; }
+#s-prices { margin: 6px 0 10px; }
+#s-prices td { padding: 6px 8px; }
+.error { color: var(--critical); font-size: 13px; min-height: 1.4em; margin: 12px 0 0; }
+.actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -120,10 +157,21 @@ footer { color: var(--muted); font-size: 12px; line-height: 1.6; }
     </div>
   </section>
 
+  <section class="card" id="bill">
+    <div class="card-head">
+      <div>
+        <h2>Electricity bill</h2>
+        <div class="sub" id="bill-period">&nbsp;</div>
+      </div>
+      <button type="button" id="open-settings">Settings</button>
+    </div>
+    <div id="bill-body"></div>
+  </section>
+
   <section class="tiles">
     <div class="card"><div class="tile-label">Today</div><div class="tile-value" id="t-today">&ndash;</div><div class="tile-note" id="t-today-note"></div></div>
-    <div class="card"><div class="tile-label">This month</div><div class="tile-value" id="t-month">&ndash;</div><div class="tile-note" id="t-month-note"></div></div>
-    <div class="card"><div class="tile-label">Projected for this month</div><div class="tile-value" id="t-proj">&ndash;</div><div class="tile-note" id="t-proj-note"></div></div>
+    <div class="card"><div class="tile-label" id="t-month-label">This month</div><div class="tile-value" id="t-month">&ndash;</div><div class="tile-note" id="t-month-note"></div></div>
+    <div class="card"><div class="tile-label" id="t-proj-label">Projected for this month</div><div class="tile-value" id="t-proj">&ndash;</div><div class="tile-note" id="t-proj-note"></div></div>
     <div class="card"><div class="tile-label">Average draw today</div><div class="tile-value" id="t-avg">&ndash;</div><div class="tile-note" id="t-avg-note"></div></div>
   </section>
 
@@ -149,13 +197,59 @@ footer { color: var(--muted); font-size: 12px; line-height: 1.6; }
   </section>
 
   <section class="card">
-    <h2>By month</h2>
+    <h2 id="month-title">By month</h2>
     <div class="sub">Totals of everything logged</div>
     <div class="table-wrap"><table id="month-table"></table></div>
   </section>
 
   <footer id="assumptions"></footer>
 </main>
+
+<dialog id="settings" aria-labelledby="settings-title">
+  <form id="settings-form" novalidate>
+    <h2 id="settings-title">Bill settings</h2>
+
+    <h3>Electricity price</h3>
+    <p class="help">The price per unit (kWh) on your electricity bill. If your tariff has slabs,
+      use the rate of the <b>highest slab</b> your home reaches: the PC's units come on top of
+      everything else in the house. Leave out fixed charges, which you pay anyway.</p>
+    <div class="row">
+      <label class="field" style="flex:0 1 110px">Currency
+        <input id="s-currency" maxlength="10" placeholder="e.g. Rs " autocomplete="off">
+      </label>
+    </div>
+    <div class="table-wrap"><table id="s-prices"></table></div>
+    <div class="row">
+      <label class="field">Price per kWh
+        <input id="s-new-rate" type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 8">
+      </label>
+      <label class="field" id="s-new-from-field">Applies from
+        <input id="s-new-from" type="date">
+      </label>
+      <button type="button" id="s-add">Add price</button>
+    </div>
+    <p class="help">When your tariff changes, add the new price from the date it starts. Earlier
+      days keep the price they were charged at. The first price also covers any days before it.</p>
+
+    <h3>Bill period</h3>
+    <div class="row">
+      <label class="field">You're billed every
+        <select id="s-months"><option value="1">month</option><option value="2">2 months</option></select>
+      </label>
+      <label class="field">A bill period started on
+        <input id="s-start" type="date">
+      </label>
+    </div>
+    <p class="help">Pick the start date of any bill, such as the date of the last meter reading on
+      your bill. Leave it empty to use calendar months starting on the 1st.</p>
+
+    <p class="error" id="s-error" role="alert"></p>
+    <div class="actions">
+      <button type="button" id="s-cancel">Cancel</button>
+      <button type="submit" class="primary" id="s-save">Save</button>
+    </div>
+  </form>
+</dialog>
 
 <script>
 'use strict';
@@ -175,12 +269,58 @@ function fmtDur(hours) {
   const h = Math.floor(mins / 60), m = mins % 60;
   return h ? h + ' h ' + m + ' m' : m + ' m';
 }
-function money(kwh) {
-  const c = data.config;
-  if (!(c.pricePerKWh > 0)) return null;
-  return (c.currency || '') + (kwh * c.pricePerKWh).toFixed(2);
-}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const fmtDay = d => d.getDate() + ' ' + MONTHS[d.getMonth()];
+
+// ---------- prices ----------
+// config.prices: [{from: 'yyyy-MM-dd' or '', rate}], sorted by from. Each price applies from its
+// date onwards; the first one also covers every earlier day.
+const hasPrice = () => data.config.prices.length > 0;
+function rateFor(key) {
+  const p = data.config.prices;
+  if (!p.length) return null;
+  let rate = p[0].rate;
+  for (const x of p) { if (x.from <= key) rate = x.rate; else break; }
+  return rate;
+}
+function costOf(key, kwh) { const r = rateFor(key); return r === null ? null : kwh * r; }
+const fmtMoney = x => (data.config.currency || '') + x.toFixed(2);
+// Cost of one day's kWh as text, or null when no price is set.
+function money(key, kwh) { const c = costOf(key, kwh); return c === null ? null : fmtMoney(c); }
+
+// ---------- bill periods ----------
+// A period starts on the day of billCycleStart (any past bill's start date) and lasts
+// billCycleMonths months. Empty = calendar months. A start day that a month doesn't have
+// (e.g. the 31st) falls on that month's last day.
+function cycleAnchor() { const s = data.config.billCycleStart; return s ? parseKey(s) : new Date(2000, 0, 1); }
+const isCalendar = () => !data.config.billCycleStart && data.config.billCycleMonths === 1;
+function cycleStartAt(k) {
+  const a = cycleAnchor();
+  const m = a.getMonth() + k * data.config.billCycleMonths;
+  const lastDay = new Date(a.getFullYear(), m + 1, 0).getDate();
+  return new Date(a.getFullYear(), m, Math.min(a.getDate(), lastDay));
+}
+function cycleIndex(date) {
+  const a = cycleAnchor();
+  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
+  let k = Math.floor(((d.getFullYear() - a.getFullYear()) * 12 + d.getMonth() - a.getMonth()) / data.config.billCycleMonths);
+  while (cycleStartAt(k) > d) k--;
+  while (cycleStartAt(k + 1) <= d) k++;
+  return k;
+}
+// {k, start, end (exclusive), days}
+function cycleAt(k) {
+  const start = cycleStartAt(k), end = cycleStartAt(k + 1);
+  return { k, start, end, days: Math.round((end - start) / DAY_MS) };
+}
+const cycleOf = date => cycleAt(cycleIndex(date));
+function cycleLabel(c) {
+  const last = new Date(c.end.getFullYear(), c.end.getMonth(), c.end.getDate() - 1);
+  if (isCalendar()) return MONTHS[c.start.getMonth()] + ' ' + c.start.getFullYear();
+  const startYear = c.start.getFullYear() !== last.getFullYear() ? ' ' + c.start.getFullYear() : '';
+  return fmtDay(c.start) + startYear + ' – ' + fmtDay(last) + ' ' + last.getFullYear();
+}
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const fmtTime = ms => { const d = new Date(ms); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 const fmtTimeSec = ms => fmtTime(ms) + ':' + pad(new Date(ms).getSeconds());
@@ -198,20 +338,43 @@ function niceAxis(max, count = 4) {
 // days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh]
 function dayMap() { const m = new Map(); for (const r of data.days) m.set(r[0], r); return m; }
 
-function monthTotals() {
-  const months = new Map();
+// Totals per bill period, keyed by period index. Cost uses each day's own price.
+function cycleTotals() {
+  const cycles = new Map();
   for (const [date, on, cpu, gpu, wall] of data.days) {
-    const k = date.slice(0, 7);
-    const t = months.get(k) || { days: 0, on: 0, cpu: 0, gpu: 0, wall: 0 };
+    const k = cycleIndex(parseKey(date));
+    const t = cycles.get(k) || { days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0 };
     t.days++; t.on += on; t.cpu += cpu; t.gpu += gpu; t.wall += wall;
-    months.set(k, t);
+    t.cost += costOf(date, wall) || 0;
+    cycles.set(k, t);
   }
-  return months;
+  return cycles;
+}
+
+// Where the current period stands and where it's heading. The projection is the average per
+// calendar day so far (days the PC was off count as zero), measured from the period start or
+// from the first day ever logged, whichever is later.
+function currentPeriod() {
+  const now = new Date();
+  const c = cycleOf(now);
+  const t = cycleTotals().get(c.k) || { days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0 };
+  const firstLogged = data.days.length ? parseKey(data.days[0][0]) : now;
+  const from = firstLogged > c.start ? firstLogged : c.start;
+  const elapsed = Math.max(0, (now - from) / DAY_MS);
+  const dayNo = Math.floor((now - c.start) / DAY_MS) + 1;
+  let projKWh = null, projCost = null;
+  if (elapsed >= 3) {
+    projKWh = t.wall / elapsed * c.days;
+    const r = rateFor(dateKey(now));
+    if (r !== null) projCost = t.cost + Math.max(0, projKWh - t.wall) * r;
+  }
+  return { c, t, dayNo, projKWh, projCost };
 }
 
 // ---------- render ----------
 function render() {
   renderNow();
+  renderBill();
   renderTiles();
   renderLive();
   renderDaily();
@@ -253,38 +416,54 @@ function renderNow() {
   seg.setAttribute('aria-label', blocks.map(b => b.name + ' ' + fmtW(b.w)).join(', '));
 }
 
+// The "live bill": cost so far this period, where it's heading, and what the PC costs right now.
+function renderBill() {
+  const { c, t, dayNo, projCost } = currentPeriod();
+  $('bill-period').textContent = cycleLabel(c) + ' · day ' + Math.min(dayNo, c.days) + ' of ' + c.days;
+  const body = $('bill-body');
+  if (!hasPrice()) {
+    body.innerHTML = '<p class="help" style="margin:8px 0 0">Set your electricity price to see your bill ' +
+      'build up live. <button type="button" class="primary" id="bill-setup">Set price</button></p>';
+    $('bill-setup').addEventListener('click', openSettings);
+    return;
+  }
+  const todayRate = rateFor(dateKey(new Date()));
+  const perHour = data.now ? data.now.wallW / 1000 * todayRate : null;
+  body.innerHTML =
+    '<div class="bill-stats">' +
+      `<div><div class="tile-label">So far this ${isCalendar() ? 'month' : 'period'}</div>` +
+        `<div class="bill-main">${esc(fmtMoney(t.cost))}</div>` +
+        `<div class="tile-note">${fmtKWh(t.wall)} kWh · ${esc(fmtMoney(todayRate))} per kWh now</div></div>` +
+      `<div><div class="tile-label">Projected bill</div>` +
+        `<div class="tile-value">${projCost === null ? '&ndash;' : esc(fmtMoney(projCost))}</div>` +
+        `<div class="tile-note">${projCost === null ? 'needs 3 days of logging' : 'at this pace, for the whole period'}</div></div>` +
+      `<div><div class="tile-label">Right now</div>` +
+        `<div class="tile-value">${perHour === null ? '&ndash;' : esc(fmtMoney(perHour))}<small>/hour</small></div>` +
+        `<div class="tile-note">${data.now ? 'at ' + fmtW(data.now.wallW) : 'waiting for a reading'}</div></div>` +
+    '</div>' +
+    `<div class="progress" title="${Math.min(dayNo, c.days)} of ${c.days} days"><div style="width:${Math.min(100, dayNo / c.days * 100).toFixed(1)}%"></div></div>`;
+}
+
 function renderTiles() {
-  const now = new Date();
-  const todayKey = dateKey(now);
-  const days = dayMap();
-  const today = days.get(todayKey);
-  const month = monthTotals().get(todayKey.slice(0, 7));
+  const todayKey = dateKey(new Date());
+  const today = dayMap().get(todayKey);
+  const { t, projKWh } = currentPeriod();
+  const period = isCalendar() ? 'month' : 'bill period';
+  $('t-month-label').textContent = 'This ' + period;
+  $('t-proj-label').textContent = 'Projected for this ' + period;
 
   if (today) {
     $('t-today').innerHTML = fmtKWh(today[4]) + '<small>kWh</small>';
-    const cost = money(today[4]);
+    const cost = money(todayKey, today[4]);
     $('t-today-note').textContent = 'on for ' + fmtDur(today[1]) + (cost ? ' · ≈ ' + cost : '');
     $('t-avg').innerHTML = (today[1] > 0 ? Math.round(today[4] * 1000 / today[1]) : 0) + '<small>W</small>';
     $('t-avg-note').textContent = 'while the PC was on';
   }
-  if (month) {
-    $('t-month').innerHTML = fmtKWh(month.wall) + '<small>kWh</small>';
-    const cost = money(month.wall);
-    $('t-month-note').textContent = 'on for ' + fmtDur(month.on) + (cost ? ' · ≈ ' + cost : '');
-  }
-
-  // Projection = average per calendar day so far (days the PC was off count as zero),
-  // measured from the 1st or from the first day ever logged, whichever is later.
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const firstLogged = data.days.length ? parseKey(data.days[0][0]) : now;
-  const start = firstLogged > monthStart ? firstLogged : monthStart;
-  const elapsedDays = (now - start) / DAY_MS;
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  if (month && elapsedDays >= 3) {
-    const proj = month.wall / elapsedDays * daysInMonth;
-    $('t-proj').innerHTML = fmtKWh(proj) + '<small>kWh</small>';
-    const cost = money(proj);
-    $('t-proj-note').textContent = 'at this month’s pace' + (cost ? ' · ≈ ' + cost : '');
+  $('t-month').innerHTML = fmtKWh(t.wall) + '<small>kWh</small>';
+  $('t-month-note').textContent = 'on for ' + fmtDur(t.on);
+  if (projKWh !== null) {
+    $('t-proj').innerHTML = fmtKWh(projKWh) + '<small>kWh</small>';
+    $('t-proj-note').textContent = 'at this ' + period + '’s pace';
   } else {
     $('t-proj').innerHTML = '&ndash;';
     $('t-proj-note').textContent = 'needs 3 days of logging';
@@ -399,14 +578,19 @@ function renderDaily() {
   const box = $('daily-chart');
   const svg = box.querySelector('svg');
   const tip = box.querySelector('.tooltip');
-  const now = new Date();
-  const y = now.getFullYear(), mo = now.getMonth();
-  const n = new Date(y, mo + 1, 0).getDate();
+  const c = cycleOf(new Date());
+  const n = c.days;
   const days = dayMap();
-  $('daily-title').textContent = MONTHS[mo] + ' ' + y + ', per day';
+  $('daily-title').textContent = cycleLabel(c) + ', per day';
 
-  const vals = [];
-  for (let d = 1; d <= n; d++) vals.push(days.get(dateKey(new Date(y, mo, d))) || null);
+  // One bar per day of the current bill period.
+  const dates = [], vals = [];
+  for (let i = 0; i < n; i++) {
+    const d = new Date(c.start.getFullYear(), c.start.getMonth(), c.start.getDate() + i);
+    dates.push(d);
+    vals.push(days.get(dateKey(d)) || null);
+  }
+  const labelEvery = n > 40 ? 10 : 5;
   const W = box.clientWidth, H = 200;
   const m = { l: 40, r: 8, t: 10, b: 24 };
   const iw = W - m.l - m.r, ih = H - m.t - m.b;
@@ -423,8 +607,12 @@ function renderDaily() {
   }
   vals.forEach((r, i) => {
     const cx = m.l + band * i + band / 2;
-    const day = i + 1;
-    if (day === 1 || day % 5 === 0) s += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${day}</text>`;
+    // Every few bars; the month name on the first label and after the month changes.
+    if (i % labelEvery === 0) {
+      const d = dates[i];
+      const newMonth = i === 0 || d.getMonth() !== dates[i - labelEvery].getMonth();
+      s += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${newMonth ? fmtDay(d) : d.getDate()}</text>`;
+    }
     if (!r || r[4] <= 0) return;
     const top = Y(r[4]), x = cx - bw / 2, bh = m.t + ih - top;
     const rr = Math.min(4, bh, bw / 2);
@@ -442,14 +630,14 @@ function renderDaily() {
   svg.querySelectorAll('rect[data-i]').forEach(el => {
     el.addEventListener('mouseenter', () => {
       const i = +el.dataset.i, r = vals[i];
-      const d = new Date(y, mo, i + 1);
-      let html = `<div class="t-head">${DAYS[d.getDay()]} ${i + 1} ${MONTHS[mo]}</div>`;
+      const d = dates[i];
+      let html = `<div class="t-head">${DAYS[d.getDay()]} ${fmtDay(d)}</div>`;
       if (!r) html += '<div>No data</div>';
       else {
-        const cost = money(r[4]);
+        const cost = money(r[0], r[4]);
         html += `<div class="t-row"><i class="key" style="background:var(--s-wall)"></i>Wall<b>${fmtKWh(r[4])} kWh</b></div>` +
           `<div class="t-row">GPU<b>${fmtKWh(r[3])} kWh</b></div><div class="t-row">CPU<b>${fmtKWh(r[2])} kWh</b></div>` +
-          `<div class="t-row">On for<b>${fmtDur(r[1])}</b></div>` + (cost ? `<div class="t-row">Cost<b>≈ ${cost}</b></div>` : '');
+          `<div class="t-row">On for<b>${fmtDur(r[1])}</b></div>` + (cost ? `<div class="t-row">Cost<b>≈ ${esc(cost)}</b></div>` : '');
       }
       tip.innerHTML = html;
       tip.style.display = 'block';
@@ -461,27 +649,29 @@ function renderDaily() {
   });
 
   // Table view of the same numbers.
-  const showCost = data.config.pricePerKWh > 0;
+  const showCost = hasPrice();
   let t = '<tr><th>Date</th><th>On for</th><th>CPU kWh</th><th>GPU kWh</th><th>Wall kWh</th>' + (showCost ? '<th>Cost</th>' : '') + '</tr>';
   vals.forEach((r, i) => {
     if (!r) return;
-    t += `<tr><td>${i + 1} ${MONTHS[mo]}</td><td>${fmtDur(r[1])}</td><td>${fmtKWh(r[2])}</td><td>${fmtKWh(r[3])}</td><td>${fmtKWh(r[4])}</td>` +
-      (showCost ? `<td>${money(r[4])}</td>` : '') + '</tr>';
+    t += `<tr><td>${fmtDay(dates[i])}</td><td>${fmtDur(r[1])}</td><td>${fmtKWh(r[2])}</td><td>${fmtKWh(r[3])}</td><td>${fmtKWh(r[4])}</td>` +
+      (showCost ? `<td>${esc(money(r[0], r[4]))}</td>` : '') + '</tr>';
   });
   $('daily-table').innerHTML = t;
 }
 
-// ---------- monthly table ----------
+// ---------- bill history (one row per month or bill period) ----------
 function renderMonths() {
-  const months = [...monthTotals().entries()].sort((a, b) => b[0].localeCompare(a[0]));
+  const cycles = [...cycleTotals().entries()].sort((a, b) => b[0] - a[0]);
   const el = $('month-table');
-  if (!months.length) { el.innerHTML = '<tr><td class="empty">Nothing logged yet</td></tr>'; return; }
-  const showCost = data.config.pricePerKWh > 0;
-  let s = '<tr><th>Month</th><th>Days logged</th><th>Hours on</th><th>CPU kWh</th><th>GPU kWh</th><th>Wall kWh</th>' + (showCost ? '<th>Cost</th>' : '') + '</tr>';
-  for (const [k, t] of months) {
-    const [yy, mm] = k.split('-').map(Number);
-    s += `<tr><td>${MONTHS[mm - 1]} ${yy}</td><td>${t.days}</td><td>${t.on.toFixed(1)}</td><td>${fmtKWh(t.cpu)}</td><td>${fmtKWh(t.gpu)}</td><td><b>${fmtKWh(t.wall)}</b></td>` +
-      (showCost ? `<td>${money(t.wall)}</td>` : '') + '</tr>';
+  $('month-title').textContent = isCalendar() ? 'By month' : 'By bill period';
+  if (!cycles.length) { el.innerHTML = '<tr><td class="empty">Nothing logged yet</td></tr>'; return; }
+  const showCost = hasPrice();
+  const currentK = cycleIndex(new Date());
+  let s = `<tr><th>${isCalendar() ? 'Month' : 'Period'}</th><th>Days logged</th><th>Hours on</th><th>CPU kWh</th><th>GPU kWh</th><th>Wall kWh</th>` + (showCost ? '<th>Cost</th>' : '') + '</tr>';
+  for (const [k, t] of cycles) {
+    const label = cycleLabel(cycleAt(k)) + (k === currentK ? ' (so far)' : '');
+    s += `<tr><td>${label}</td><td>${t.days}</td><td>${t.on.toFixed(1)}</td><td>${fmtKWh(t.cpu)}</td><td>${fmtKWh(t.gpu)}</td><td><b>${fmtKWh(t.wall)}</b></td>` +
+      (showCost ? `<td>${esc(fmtMoney(t.cost))}</td>` : '') + '</tr>';
   }
   el.innerHTML = s;
 }
@@ -492,9 +682,92 @@ function renderAssumptions() {
     'These are estimates. GPU power is measured by the NVIDIA driver. CPU power is estimated from CPU usage, ' +
     `between ${c.cpuIdleWatts} W idle and ${c.cpuMaxWatts} W at full load. The rest of the system ` +
     `(motherboard, RAM, drives, fans) is assumed to draw ${c.otherWatts} W, and the power supply is assumed to be ` +
-    `${Math.round(c.psuEfficiency * 100)}% efficient. The monitor is not included. Change these in config.json.` +
-    (c.pricePerKWh > 0 ? '' : ' Set PricePerKWh and Currency there to see costs.');
+    `${Math.round(c.psuEfficiency * 100)}% efficient. The monitor is not included. Change these in config.json. ` +
+    'Costs use the price per kWh only, not fixed charges or taxes on your bill.';
 }
+
+// ---------- settings dialog ----------
+let draftPrices = [];
+
+function renderPriceRows() {
+  const el = $('s-prices');
+  if (!draftPrices.length) {
+    el.innerHTML = '<tr><td class="help" style="text-align:left;padding-left:0">No price set yet.</td></tr>';
+  } else {
+    const cur = $('s-currency').value;
+    el.innerHTML = '<tr><th>Applies from</th><th>Price per kWh</th><th></th></tr>' + draftPrices.map((p, i) =>
+      `<tr><td>${p.from ? esc(fmtDay(parseKey(p.from)) + ' ' + p.from.slice(0, 4)) : 'the start'}</td>` +
+      `<td>${esc(cur + p.rate)}</td>` +
+      `<td><button type="button" class="link" data-remove="${i}" aria-label="Remove this price">Remove</button></td></tr>`).join('');
+    el.querySelectorAll('[data-remove]').forEach(b => b.addEventListener('click', () => {
+      draftPrices.splice(+b.dataset.remove, 1);
+      renderPriceRows();
+    }));
+  }
+  // The first price covers all days, so it doesn't need a date.
+  $('s-new-from-field').style.display = draftPrices.length ? '' : 'none';
+}
+
+function openSettings() {
+  if (!data) return;
+  const c = data.config;
+  draftPrices = c.prices.map(p => ({ from: p.from, rate: p.rate }));
+  $('s-currency').value = c.currency;
+  $('s-months').value = String(c.billCycleMonths);
+  $('s-start').value = c.billCycleStart;
+  $('s-new-rate').value = '';
+  $('s-new-from').value = dateKey(new Date());
+  $('s-error').textContent = '';
+  renderPriceRows();
+  $('settings').showModal();
+}
+
+function addPrice() {
+  const rate = parseFloat($('s-new-rate').value);
+  if (!(rate >= 0) || !isFinite(rate)) { $('s-error').textContent = 'Enter the price per kWh as a number, e.g. 8 or 7.5.'; return false; }
+  let from = '';
+  if (draftPrices.length) {
+    from = $('s-new-from').value;
+    if (!from) { $('s-error').textContent = 'Pick the date the new price applies from.'; return false; }
+  }
+  draftPrices = draftPrices.filter(p => p.from !== from);
+  draftPrices.push({ from, rate });
+  draftPrices.sort((a, b) => a.from.localeCompare(b.from));
+  $('s-new-rate').value = '';
+  $('s-error').textContent = '';
+  renderPriceRows();
+  return true;
+}
+
+async function saveSettings(e) {
+  e.preventDefault();
+  // A price typed but not yet added counts, so "type price, press Save" just works.
+  if ($('s-new-rate').value.trim() !== '' && !addPrice()) return;
+  const body = {
+    currency: $('s-currency').value,
+    prices: draftPrices,
+    billCycleStart: $('s-start').value,
+    billCycleMonths: Number($('s-months').value),
+  };
+  $('s-save').disabled = true;
+  try {
+    const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const res = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(res.error || 'HTTP ' + r.status);
+    $('settings').close();
+    await refresh();
+  } catch (err) {
+    $('s-error').textContent = 'Couldn’t save: ' + err.message;
+  } finally {
+    $('s-save').disabled = false;
+  }
+}
+
+$('open-settings').addEventListener('click', openSettings);
+$('s-add').addEventListener('click', addPrice);
+$('s-cancel').addEventListener('click', () => $('settings').close());
+$('settings-form').addEventListener('submit', saveSettings);
+$('s-currency').addEventListener('input', renderPriceRows);
 
 // ---------- polling & status ----------
 function updateStatus() {
@@ -505,7 +778,7 @@ function updateStatus() {
   $('status-text').textContent = fresh ? 'Live' : lastOk ? 'Not updating. Is the logger running?' : 'Connecting';
 }
 
-async function poll() {
+async function refresh() {
   try {
     const r = await fetch('/api/live', { cache: 'no-store' });
     if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -514,6 +787,10 @@ async function poll() {
     render();
   } catch (e) { /* status shows it */ }
   updateStatus();
+}
+
+async function poll() {
+  await refresh();
   setTimeout(poll, (data ? data.config.sampleSeconds : 5) * 1000);
 }
 
