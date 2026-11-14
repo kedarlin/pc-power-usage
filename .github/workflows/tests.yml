@@ -1,0 +1,37 @@
+# Runs on every push and pull request, on Windows with Windows PowerShell 5.1 (what users run).
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PowerShell files parse and are plain ASCII
+        shell: powershell
+        run: |
+          # Windows PowerShell 5.1 reads .ps1 files without a byte-order mark as ANSI, so a
+          # non-ASCII character (like an en dash) can silently break a script for users.
+          $failed = $false
+          foreach ($f in Get-ChildItem -Recurse -Filter *.ps1) {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors) { Write-Host "$($f.Name): $errors"; $failed = $true }
+            if (Select-String -Path $f.FullName -Pattern '[^\x00-\x7F]' -Quiet) { Write-Host "$($f.Name): contains non-ASCII characters"; $failed = $true }
+          }
+          if ($failed) { exit 1 }
+
+      - name: PowerShell tests
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\core.tests.ps1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Dashboard tests
+        run: node tests/dashboard.test.mjs

@@ -2,38 +2,52 @@
   Power usage logger.
 
   Every few seconds it reads GPU power from the NVIDIA driver (nvidia-smi), estimates CPU
-  power from CPU usage, adds an allowance for the rest of the system and PSU losses, and
-  accumulates energy per day into data\daily.csv. It also serves the live dashboard at
-  http://localhost:<Port>/ (reachable from this PC only).
+  power from CPU usage, adds an allowance for the rest of the system, PSU losses and
+  (optionally) the monitor, and accumulates energy per day and per hour into data\.
+  It also notices when you're away from the keyboard, warns you when the bill is heading over
+  your budget, and serves the live dashboard at http://localhost:<Port>/ (this PC only).
 
   Started hidden at logon by the Startup shortcut that install.ps1 creates.
   Settings live in config.json; edits are picked up within ~30 seconds (except Port,
-  which needs a restart). Price and bill period can also be set from the dashboard.
+  which needs a restart). Most settings can also be changed from the dashboard.
 #>
 
 $ErrorActionPreference = 'Stop'
 
-$Root       = $PSScriptRoot
+$Root = $PSScriptRoot
+. (Join-Path $Root 'core.ps1')
+
 $DataDir    = Join-Path $Root 'data'
 $CsvPath    = Join-Path $DataDir 'daily.csv'
+$HourlyPath = Join-Path $DataDir 'hourly.csv'
+$AlertsPath = Join-Path $DataDir 'alerts.txt'
 $LogPath    = Join-Path $DataDir 'logger.log'
+$OldLogPath = Join-Path $DataDir 'logger.old.log'
 $ConfigPath = Join-Path $Root 'config.json'
-$Inv        = [Globalization.CultureInfo]::InvariantCulture
 
 $HistoryMs        = 30 * 60 * 1000  # live history kept for the dashboard chart
 $SaveEverySeconds = 30              # most that is lost if the PC loses power
+$HourlyDaysSent   = 70              # hourly totals sent to the dashboard (covers a 2-month bill)
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
 function Write-Log([string]$Message) {
     try {
-        if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 1MB) { Remove-Item $LogPath -Force }
+        # Keep one previous log rather than deleting it, so the history survives a noisy day.
+        if ((Test-Path $LogPath) -and (Get-Item $LogPath).Length -gt 1MB) { Move-Item $LogPath $OldLogPath -Force }
         Add-Content -Path $LogPath -Value ('{0}  {1}' -f (Get-Date).ToString('yyyy-MM-dd HH:mm:ss', $Inv), $Message)
     } catch { }
 }
 
-# Numbers always use '.' as the decimal point, whatever the Windows region setting is.
-function Num([double]$Value, [int]$Decimals) { $Value.ToString("F$Decimals", $Inv) }
+# Logs a problem the first time it happens, not on every retry, so one stuck error can't
+# flood the log. Clear-Problem logs when it goes away.
+$Problems = @{}
+function Write-Problem([string]$Key, [string]$Message) {
+    if (-not $Problems[$Key]) { $Problems[$Key] = $true; Write-Log $Message }
+}
+function Clear-Problem([string]$Key, [string]$Message) {
+    if ($Problems[$Key]) { $Problems[$Key] = $false; Write-Log $Message }
+}
 
 # ---- single instance --------------------------------------------------------------------
 
@@ -54,40 +68,18 @@ $DefaultConfig = [ordered]@{
     CpuMaxWatts     = 88
     OtherWatts      = 40
     PsuEfficiency   = 0.88
+    MonitorWatts    = 0     # counted while you're at the PC (not idle); 0 = leave the monitor out
+    IdleMinutes     = 10    # no keyboard/mouse input for this long = idle
     Currency        = ''
-    BillCycleStart  = ''   # start date of any bill period ('' = calendar months)
-    BillCycleMonths = 1    # 1 = monthly bills, 2 = every two months
+    BillCycleStart  = ''    # start date of any bill period ('' = calendar months)
+    BillCycleMonths = 1     # 1 = monthly bills, 2 = every two months
+    Budget          = 0     # per bill period; 0 = no budget alerts
+    Co2KgPerKWh     = 0     # grid emission factor; 0 = don't show CO2
 }
-# Prices is a list of @{ From = 'yyyy-MM-dd' or ''; Rate = price per kWh }, sorted by From.
-# Each price applies from its date onwards; the first one also covers every earlier day.
-$NumericKeys = @('Port', 'SampleSeconds', 'CpuIdleWatts', 'CpuMaxWatts', 'OtherWatts', 'PsuEfficiency', 'BillCycleMonths')
+# Prices is a price list (see core.ps1), kept separately because it's not a single value.
+$NumericKeys = @('Port', 'SampleSeconds', 'CpuIdleWatts', 'CpuMaxWatts', 'OtherWatts', 'PsuEfficiency',
+                 'MonitorWatts', 'IdleMinutes', 'BillCycleMonths', 'Budget', 'Co2KgPerKWh')
 $MaxCurrencyLength = 10
-
-function Test-DateKey([string]$Text) {
-    $d = [DateTime]::MinValue
-    [DateTime]::TryParseExact($Text, 'yyyy-MM-dd', $Inv, [Globalization.DateTimeStyles]::None, [ref]$d)
-}
-
-# Validates and sorts a price list (from config.json or the dashboard). Throws a readable
-# message on the first bad entry.
-function ConvertTo-PriceList($Items) {
-    $list = @()
-    foreach ($item in @($Items)) {
-        if ($null -eq $item) { continue }
-        $from = [string]$item.From
-        if ($from -ne '' -and -not (Test-DateKey $from)) { throw "price start date '$from' is not a valid date" }
-        $rate = 0.0
-        if (-not [double]::TryParse([string]$item.Rate, [Globalization.NumberStyles]::Float, $Inv, [ref]$rate) -or
-            $rate -lt 0 -or $rate -gt 1e6) { throw "price '$($item.Rate)' is not a valid number" }
-        $list += @{ From = $from; Rate = $rate }
-    }
-    if ($list.Count -gt 100) { throw 'too many prices (100 at most)' }
-    $sorted = @($list | Sort-Object { $_.From })
-    for ($i = 1; $i -lt $sorted.Count; $i++) {
-        if ($sorted[$i].From -eq $sorted[$i - 1].From) { throw "two prices start on the same day ($($sorted[$i].From))" }
-    }
-    $sorted
-}
 
 function Read-Config {
     $cfg = @{}
@@ -108,6 +100,10 @@ function Read-Config {
     $cfg.Port = [int]$cfg.Port
     if ($cfg.SampleSeconds -lt 1) { $cfg.SampleSeconds = 1.0 }
     if ($cfg.PsuEfficiency -le 0.5 -or $cfg.PsuEfficiency -gt 1) { $cfg.PsuEfficiency = 0.88 }
+    if ($cfg.MonitorWatts -lt 0 -or $cfg.MonitorWatts -gt 1000) { $cfg.MonitorWatts = 0.0 }
+    if ($cfg.IdleMinutes -lt 1 -or $cfg.IdleMinutes -gt 1440) { $cfg.IdleMinutes = 10.0 }
+    if ($cfg.Budget -lt 0) { $cfg.Budget = 0.0 }
+    if ($cfg.Co2KgPerKWh -lt 0 -or $cfg.Co2KgPerKWh -gt 5) { $cfg.Co2KgPerKWh = 0.0 }
     $cfg.BillCycleMonths = if ($cfg.BillCycleMonths -eq 2) { 2 } else { 1 }
     $cfg.BillCycleStart = [string]$cfg.BillCycleStart
     if ($cfg.BillCycleStart -ne '' -and -not (Test-DateKey $cfg.BillCycleStart)) {
@@ -134,77 +130,81 @@ function Get-ConfigStamp {
     if (Test-Path $ConfigPath) { (Get-Item $ConfigPath).LastWriteTimeUtc } else { [DateTime]::MinValue }
 }
 
-# Shortest text that reads back as the same number, always with '.' as the decimal point.
-function JsonNum([double]$Value) { $Value.ToString('R', $Inv) }
+# Write a temp file and swap it in, so a crash mid-write can't leave a half-written file.
+# [NullString]::Value, not $null: PowerShell would pass "" as the backup path, which fails.
+function Write-FileSafely([string]$Path, [string]$Text) {
+    $tmp = "$Path.tmp"
+    [IO.File]::WriteAllText($tmp, $Text)
+    if (Test-Path $Path) { [IO.File]::Replace($tmp, $Path, [NullString]::Value) } else { [IO.File]::Move($tmp, $Path) }
+}
 
 # Writes config.json by hand (rather than ConvertTo-Json) so it stays tidy for people who edit it.
 function Write-Config($Cfg) {
     $prices = @($Cfg.Prices | ForEach-Object { '    { "From": "' + $_.From + '", "Rate": ' + (JsonNum $_.Rate) + ' }' })
     $pricesJson = if ($prices.Count) { "[`r`n" + ($prices -join ",`r`n") + "`r`n  ]" } else { '[]' }
-    $text = @(
-        '{'
-        '  "Port": ' + $Cfg.Port + ','
-        '  "SampleSeconds": ' + (JsonNum $Cfg.SampleSeconds) + ','
-        '  "CpuIdleWatts": ' + (JsonNum $Cfg.CpuIdleWatts) + ','
-        '  "CpuMaxWatts": ' + (JsonNum $Cfg.CpuMaxWatts) + ','
-        '  "OtherWatts": ' + (JsonNum $Cfg.OtherWatts) + ','
-        '  "PsuEfficiency": ' + (JsonNum $Cfg.PsuEfficiency) + ','
+    $lines = @('{', ('  "Port": ' + $Cfg.Port + ','))
+    foreach ($k in @('SampleSeconds', 'CpuIdleWatts', 'CpuMaxWatts', 'OtherWatts', 'PsuEfficiency', 'MonitorWatts', 'IdleMinutes')) {
+        $lines += '  "' + $k + '": ' + (JsonNum $Cfg[$k]) + ','
+    }
+    $lines += @(
         '  "Currency": ' + (ConvertTo-JsonString $Cfg.Currency) + ','
         '  "Prices": ' + $pricesJson + ','
         '  "BillCycleStart": "' + $Cfg.BillCycleStart + '",'
-        '  "BillCycleMonths": ' + $Cfg.BillCycleMonths
+        '  "BillCycleMonths": ' + $Cfg.BillCycleMonths + ','
+        '  "Budget": ' + (JsonNum $Cfg.Budget) + ','
+        '  "Co2KgPerKWh": ' + (JsonNum $Cfg.Co2KgPerKWh)
         '}'
-    ) -join "`r`n"
-    # Same write-then-swap as daily.csv. [NullString]::Value, not $null: PowerShell would pass "".
-    $tmp = "$ConfigPath.tmp"
-    [IO.File]::WriteAllText($tmp, $text + "`r`n")
-    if (Test-Path $ConfigPath) { [IO.File]::Replace($tmp, $ConfigPath, [NullString]::Value) } else { [IO.File]::Move($tmp, $ConfigPath) }
+    )
+    Write-FileSafely $ConfigPath (($lines -join "`r`n") + "`r`n")
 }
 
 $cfg      = Read-Config
 $cfgStamp = Get-ConfigStamp
 
-# ---- daily totals -------------------------------------------------------------------------
-# Keyed 'yyyy-MM-dd' (local date). Kept as seconds / Wh in memory, written as hours / kWh.
+# ---- data files ---------------------------------------------------------------------------
 
-function Read-Days {
-    $days = @{}
-    if (Test-Path $CsvPath) {
-        foreach ($line in [IO.File]::ReadAllLines($CsvPath) | Select-Object -Skip 1) {
-            $p = $line.Split(',')
-            if ($p.Count -lt 5) { continue }
-            try {
-                $days[$p[0]] = @{
-                    OnSec  = [double]::Parse($p[1], $Inv) * 3600
-                    CpuWh  = [double]::Parse($p[2], $Inv) * 1000
-                    GpuWh  = [double]::Parse($p[3], $Inv) * 1000
-                    WallWh = [double]::Parse($p[4], $Inv) * 1000
-                }
-            } catch { Write-Log "skipping bad line in daily.csv: $line" }
-        }
+# Loads a data file. If a newer .tmp file is lying next to it, the last save was interrupted
+# after writing the new totals but before swapping them in, so use those instead, as long as
+# the .tmp file reads cleanly and isn't missing rows.
+function Read-DataFile([string]$Path, [scriptblock]$Parse) {
+    $name = Split-Path $Path -Leaf
+    $main = @{ Rows = @{}; Bad = @() }
+    if (Test-Path $Path) {
+        $main = & $Parse ([IO.File]::ReadAllLines($Path))
+        foreach ($line in $main.Bad) { Write-Log "skipping bad line in ${name}: $line" }
     }
-    $days
+    $tmpPath = "$Path.tmp"
+    if (Test-Path $tmpPath) {
+        try {
+            $newer = -not (Test-Path $Path) -or (Get-Item $tmpPath).LastWriteTimeUtc -gt (Get-Item $Path).LastWriteTimeUtc
+            $tmp = & $Parse ([IO.File]::ReadAllLines($tmpPath))
+            if ($newer -and $tmp.Bad.Count -eq 0 -and $tmp.Rows.Count -ge $main.Rows.Count) {
+                Write-Log "recovered newer totals from $name.tmp (the last save didn't finish)"
+                return $tmp.Rows
+            }
+        } catch { Write-Log "could not read ${name}.tmp: $_" }
+    }
+    $main.Rows
 }
 
-function Save-Days {
-    $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('Date,OnHours,CpuKWh,GpuKWh,WallKWh')
-    foreach ($key in ($Days.Keys | Sort-Object)) {
-        $d = $Days[$key]
-        [void]$sb.AppendLine((@($key, (Num ($d.OnSec / 3600) 3), (Num ($d.CpuWh / 1000) 4), (Num ($d.GpuWh / 1000) 4), (Num ($d.WallWh / 1000) 4)) -join ','))
-    }
-    # Write a temp file and swap it in, so a crash mid-write can't leave a half-written CSV.
-    $tmp = "$CsvPath.tmp"
+function Save-DataFile([string]$Path, [string]$Text) {
+    $name = Split-Path $Path -Leaf
     try {
-        [IO.File]::WriteAllText($tmp, $sb.ToString())
-        if (Test-Path $CsvPath) { [IO.File]::Replace($tmp, $CsvPath, [NullString]::Value) } else { [IO.File]::Move($tmp, $CsvPath) }
+        Write-FileSafely $Path $Text
+        Clear-Problem "save:$name" "$name saved again"
     } catch {
-        # Usually means daily.csv is open in Excel. Totals stay in memory; we retry next save.
-        Write-Log "could not save daily.csv: $_"
+        # Usually means the file is open in Excel. Totals stay in memory; we retry next save.
+        Write-Problem "save:$name" "could not save $name (retrying every $SaveEverySeconds s, totals are kept in memory): $_"
     }
 }
 
-$Days = Read-Days
+function Save-All {
+    Save-DataFile $CsvPath (Format-DailyCsv $Days)
+    Save-DataFile $HourlyPath (Format-HourlyCsv $Hours)
+}
+
+$Days  = Read-DataFile $CsvPath ${function:ConvertFrom-DailyCsv}
+$Hours = Read-DataFile $HourlyPath ${function:ConvertFrom-HourlyCsv}
 
 # ---- sensors ------------------------------------------------------------------------------
 
@@ -245,6 +245,69 @@ function New-CpuCounter {
 
 $cpuCounter = New-CpuCounter
 
+# Seconds since the last keyboard or mouse input in this Windows session (GetLastInputInfo).
+# Compiled once at startup; if that fails, idle detection is simply off.
+$IdleTimerOk = $false
+try {
+    Add-Type -Namespace PowerUsage -Name UserInput -MemberDefinition @'
+[StructLayout(LayoutKind.Sequential)]
+public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
+[DllImport("user32.dll")]
+static extern bool GetLastInputInfo(ref LASTINPUTINFO info);
+public static double IdleSeconds() {
+    var info = new LASTINPUTINFO();
+    info.cbSize = (uint)Marshal.SizeOf(info);
+    if (!GetLastInputInfo(ref info)) return 0;
+    return unchecked((uint)Environment.TickCount - info.dwTime) / 1000.0;
+}
+'@
+    $IdleTimerOk = $true
+} catch { Write-Log "idle detection unavailable: $_" }
+
+function Get-IdleSeconds {
+    if (-not $IdleTimerOk) { return 0.0 }
+    try { [PowerUsage.UserInput]::IdleSeconds() } catch { 0.0 }
+}
+
+# ---- notifications ------------------------------------------------------------------------
+# Windows toast notifications, sent as Windows PowerShell (no app registration needed).
+# Clicking one opens the dashboard.
+
+$ToastAppId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+
+function Show-Toast([string]$Title, [string]$Text) {
+    try {
+        [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+        [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+        $esc = [Security.SecurityElement]
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $xml.LoadXml("<toast activationType=`"protocol`" launch=`"http://localhost:$($cfg.Port)/`"><visual><binding template=`"ToastGeneric`">" +
+            "<text>$($esc::Escape($Title))</text><text>$($esc::Escape($Text))</text></binding></visual></toast>")
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($ToastAppId).Show(
+            [Windows.UI.Notifications.ToastNotification]::new($xml))
+        Clear-Problem 'toast' 'notifications working again'
+    } catch { Write-Problem 'toast' "could not show a notification: $_" }
+}
+
+# Budget alerts already sent, one key per line (period start | budget | kind), so a restart
+# doesn't repeat them.
+$SentAlerts = New-Object 'System.Collections.Generic.HashSet[string]'
+if (Test-Path $AlertsPath) { foreach ($line in [IO.File]::ReadAllLines($AlertsPath)) { [void]$SentAlerts.Add($line) } }
+
+function Invoke-BudgetCheck {
+    if ($cfg.Budget -le 0) { return }
+    try {
+        $status = Get-PeriodStatus $Days $cfg (Get-Date)
+        foreach ($alert in @(Get-BudgetAlerts $status $cfg.Budget $cfg.Currency)) {
+            if (-not $SentAlerts.Add($alert.Key)) { continue }
+            Add-Content -Path $AlertsPath -Value $alert.Key
+            Write-Log "budget alert: $($alert.Text)"
+            Show-Toast $alert.Title $alert.Text
+        }
+        Clear-Problem 'budget' 'budget check working again'
+    } catch { Write-Problem 'budget' "budget check failed: $_" }
+}
+
 # ---- sampling -----------------------------------------------------------------------------
 
 $Live  = $null
@@ -269,19 +332,31 @@ function Add-Sample {
     $cpuW  = $cfg.CpuIdleWatts + ($cfg.CpuMaxWatts - $cfg.CpuIdleWatts) * $util / 100
     $gpu   = Get-GpuWatts
     $gpuW  = if ($null -eq $gpu) { 0.0 } else { $gpu }
+    $idleSec = Get-IdleSeconds
+    $idle  = $idleSec -ge $cfg.IdleMinutes * 60
+    # The monitor has its own plug (no PSU loss) and Windows usually switches it off while
+    # you're away, so it's only counted while you're at the PC.
+    $monW  = if ($idle) { 0.0 } else { $cfg.MonitorWatts }
     # Components draw DC from the PSU; the wall sees that plus the PSU's conversion loss.
-    $wallW = ($cpuW + $gpuW + $cfg.OtherWatts) / $cfg.PsuEfficiency
+    $wallW = ($cpuW + $gpuW + $cfg.OtherWatts) / $cfg.PsuEfficiency + $monW
+    $wallWh = $wallW * $dt / 3600
 
-    $key = (Get-Date).ToString('yyyy-MM-dd', $Inv)
-    if (-not $Days.ContainsKey($key)) { $Days[$key] = @{ OnSec = 0.0; CpuWh = 0.0; GpuWh = 0.0; WallWh = 0.0 } }
+    $now = Get-Date
+    $key = ConvertTo-DateKey $now
+    if (-not $Days.ContainsKey($key)) { $Days[$key] = New-DayRecord }
     $d = $Days[$key]
-    $d.OnSec  += $dt
-    $d.CpuWh  += $cpuW  * $dt / 3600
-    $d.GpuWh  += $gpuW  * $dt / 3600
-    $d.WallWh += $wallW * $dt / 3600
+    $d.OnSec     += $dt
+    $d.CpuWh     += $cpuW * $dt / 3600
+    $d.GpuWh     += $gpuW * $dt / 3600
+    $d.WallWh    += $wallWh
+    $d.MonitorWh += $monW * $dt / 3600
+    if ($idle) { $d.IdleSec += $dt; $d.IdleWh += $wallWh }
+    $hourKey = $key + ' ' + $now.ToString('HH', $Inv)
+    $Hours[$hourKey] = [double]$Hours[$hourKey] + $wallWh
 
     $ms = [double][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $script:Live = @{ T = $ms; CpuW = $cpuW; GpuW = $gpuW; WallW = $wallW; CpuUtil = $util; GpuOk = ($null -ne $gpu) }
+    $script:Live = @{ T = $ms; CpuW = $cpuW; GpuW = $gpuW; MonW = $monW; WallW = $wallW; CpuUtil = $util
+                      GpuOk = ($null -ne $gpu); Idle = $idle; IdleSec = $idleSec }
     $histT.Add($ms); $histCpu.Add($cpuW); $histGpu.Add($gpuW); $histWall.Add($wallW)
     while ($histT.Count -gt 0 -and $histT[0] -lt $ms - $HistoryMs) {
         $histT.RemoveAt(0); $histCpu.RemoveAt(0); $histGpu.RemoveAt(0); $histWall.RemoveAt(0)
@@ -296,29 +371,40 @@ function ConvertTo-JsonArray($List, [int]$Decimals) {
     '[' + ($parts -join ',') + ']'
 }
 
-function ConvertTo-JsonString([string]$Text) { '"' + $Text.Replace('\', '\\').Replace('"', '\"') + '"' }
+function JsonBool($Value) { if ($Value) { 'true' } else { 'false' } }
 
 function Get-LiveJson {
     $now = 'null'
     if ($Live) {
-        $gpuOk = if ($Live.GpuOk) { 'true' } else { 'false' }
         $now = '{"t":' + (Num $Live.T 0) + ',"cpuW":' + (Num $Live.CpuW 1) + ',"gpuW":' + (Num $Live.GpuW 1) +
-               ',"wallW":' + (Num $Live.WallW 1) + ',"cpuUtil":' + (Num $Live.CpuUtil 1) + ',"gpuOk":' + $gpuOk + '}'
+               ',"monW":' + (Num $Live.MonW 1) + ',"wallW":' + (Num $Live.WallW 1) + ',"cpuUtil":' + (Num $Live.CpuUtil 1) +
+               ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) + '}'
     }
     $config = '{"sampleSeconds":' + (Num $cfg.SampleSeconds 0) + ',"cpuIdleWatts":' + (Num $cfg.CpuIdleWatts 1) +
               ',"cpuMaxWatts":' + (Num $cfg.CpuMaxWatts 1) + ',"otherWatts":' + (Num $cfg.OtherWatts 1) +
-              ',"psuEfficiency":' + (Num $cfg.PsuEfficiency 3) +
+              ',"psuEfficiency":' + (Num $cfg.PsuEfficiency 3) + ',"monitorWatts":' + (JsonNum $cfg.MonitorWatts) +
+              ',"idleMinutes":' + (JsonNum $cfg.IdleMinutes) + ',"idleTimerOk":' + (JsonBool $IdleTimerOk) +
               ',"currency":' + (ConvertTo-JsonString $cfg.Currency) +
               ',"prices":[' + (@($cfg.Prices | ForEach-Object { '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + '}' }) -join ',') + ']' +
-              ',"billCycleStart":"' + $cfg.BillCycleStart + '","billCycleMonths":' + $cfg.BillCycleMonths + '}'
+              ',"billCycleStart":"' + $cfg.BillCycleStart + '","billCycleMonths":' + $cfg.BillCycleMonths +
+              ',"budget":' + (JsonNum $cfg.Budget) + ',"co2KgPerKWh":' + (JsonNum $cfg.Co2KgPerKWh) + '}'
     $history = '{"t":' + (ConvertTo-JsonArray $histT 0) + ',"cpu":' + (ConvertTo-JsonArray $histCpu 1) +
                ',"gpu":' + (ConvertTo-JsonArray $histGpu 1) + ',"wall":' + (ConvertTo-JsonArray $histWall 1) + '}'
+    # days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh]
     $rows = foreach ($key in ($Days.Keys | Sort-Object)) {
         $d = $Days[$key]
         '["' + $key + '",' + (Num ($d.OnSec / 3600) 4) + ',' + (Num ($d.CpuWh / 1000) 5) + ',' +
-            (Num ($d.GpuWh / 1000) 5) + ',' + (Num ($d.WallWh / 1000) 5) + ']'
+            (Num ($d.GpuWh / 1000) 5) + ',' + (Num ($d.WallWh / 1000) 5) + ',' + (Num ($d.IdleSec / 3600) 4) + ',' +
+            (Num ($d.IdleWh / 1000) 5) + ',' + (Num ($d.MonitorWh / 1000) 5) + ']'
     }
-    '{"now":' + $now + ',"config":' + $config + ',"history":' + $history + ',"days":[' + (@($rows) -join ',') + ']}'
+    # hours rows (recent days only): [date, hour, wallKWh]
+    $cutoff = ConvertTo-DateKey (Get-Date).AddDays(-$HourlyDaysSent)
+    $hourRows = foreach ($key in ($Hours.Keys | Sort-Object)) {
+        if ($key -lt $cutoff) { continue }
+        '["' + $key.Substring(0, 10) + '",' + [int]$key.Substring(11) + ',' + (Num ($Hours[$key] / 1000) 5) + ']'
+    }
+    '{"now":' + $now + ',"config":' + $config + ',"history":' + $history + ',"days":[' + (@($rows) -join ',') +
+        '],"hours":[' + (@($hourRows) -join ',') + ']}'
 }
 
 function Send-Response($Context, [string]$Body, [string]$ContentType, [int]$Status = 200) {
@@ -336,7 +422,15 @@ function Send-Error($Context, [int]$Status, [string]$Message) {
     Send-Response $Context ('{"error":' + (ConvertTo-JsonString $Message) + '}') 'application/json; charset=utf-8' $Status
 }
 
-# POST /api/settings from the dashboard's Settings dialog: price list, currency and bill period.
+function Get-NumberSetting($Value, [double]$Min, [double]$Max, [string]$Name) {
+    $n = 0.0
+    if (-not [double]::TryParse([string]$Value, [Globalization.NumberStyles]::Float, $Inv, [ref]$n) -or $n -lt $Min -or $n -gt $Max) {
+        throw "$Name must be a number from $Min to $Max"
+    }
+    $n
+}
+
+# POST /api/settings from the dashboard's Settings dialog.
 #
 # "Localhost only" does not mean "only our page": any website open in the browser can send
 # requests to localhost. Two checks keep other sites from changing settings:
@@ -357,6 +451,7 @@ function Save-Settings($Context) {
         $reader.Close()
     } catch { Send-Error $Context 400 'could not read the settings sent'; return }
 
+    $new = $cfg.Clone()
     try {
         $currency = [string]$in.currency
         if ($currency.Length -gt $MaxCurrencyLength) { throw "currency is longer than $MaxCurrencyLength characters" }
@@ -365,14 +460,16 @@ function Save-Settings($Context) {
         if ($start -ne '' -and -not (Test-DateKey $start)) { throw "bill start date '$start' is not a valid date" }
         $months = [string]$in.billCycleMonths
         if ($months -ne '1' -and $months -ne '2') { throw 'bill period must be 1 or 2 months' }
-        $prices = @(ConvertTo-PriceList $in.prices)
+        $new.Prices          = @(ConvertTo-PriceList $in.prices)
+        $new.Currency        = $currency
+        $new.BillCycleStart  = $start
+        $new.BillCycleMonths = [int]$months
+        $new.Budget          = Get-NumberSetting $in.budget 0 1e9 'Budget'
+        $new.MonitorWatts    = Get-NumberSetting $in.monitorWatts 0 1000 'Monitor watts'
+        $new.IdleMinutes     = Get-NumberSetting $in.idleMinutes 1 1440 'Idle after (minutes)'
+        $new.Co2KgPerKWh     = Get-NumberSetting $in.co2KgPerKWh 0 5 'CO2 per kWh'
     } catch { Send-Error $Context 400 "$($_.Exception.Message)"; return }
 
-    $new = $cfg.Clone()
-    $new.Currency = $currency
-    $new.BillCycleStart = $start
-    $new.BillCycleMonths = [int]$months
-    $new.Prices = $prices
     try { Write-Config $new } catch {
         Write-Log "could not save config.json: $_"
         Send-Error $Context 500 'could not save config.json (is it open in another program?)'
@@ -381,11 +478,15 @@ function Save-Settings($Context) {
     $script:cfg = Read-Config
     $script:cfgStamp = Get-ConfigStamp
     Write-Log 'settings saved from the dashboard'
+    Invoke-BudgetCheck
     Send-Response $Context '{"ok":true}' 'application/json; charset=utf-8'
 }
 
 function Invoke-Request($Context) {
     try {
+        # Windows listens on every network adapter; answer only requests from this PC itself,
+        # whatever the firewall allows.
+        if (-not $Context.Request.IsLocal) { Send-Error $Context 403 'this dashboard is only available on this PC'; return }
         switch ($Context.Request.Url.AbsolutePath) {
             '/'             { Send-Response $Context ([IO.File]::ReadAllText((Join-Path $Root 'dashboard.html'))) 'text/html; charset=utf-8' }
             '/api/live'     { Send-Response $Context (Get-LiveJson) 'application/json; charset=utf-8' }
@@ -438,22 +539,23 @@ try {
 
         $nowUtc = [DateTime]::UtcNow
         if ($nowUtc -ge $nextSampleUtc) {
-            try { Add-Sample } catch { Write-Log "sample failed: $_" }
+            try { Add-Sample } catch { Write-Problem 'sample' "sample failed: $_" }
             $nextSampleUtc = $nowUtc.AddSeconds($cfg.SampleSeconds)
         }
         if ($nowUtc -ge $nextSaveUtc) {
-            Save-Days
+            Save-All
             $stamp = Get-ConfigStamp
             if ($stamp -ne $cfgStamp) {
                 $cfg = Read-Config
                 $cfgStamp = $stamp
                 Write-Log 'config.json reloaded'
             }
+            Invoke-BudgetCheck
             $nextSaveUtc = $nowUtc.AddSeconds($SaveEverySeconds)
         }
     }
 } finally {
-    Save-Days
+    Save-All
     if ($listener) { try { $listener.Close() } catch { } }
     Write-Log 'stopped'
     $mutex.ReleaseMutex()

@@ -19,8 +19,10 @@
   --s-gpu: #eb6834;
   --s-cpu: #1baf7a;
   --s-rest: #b5b4ac;
+  --s-mon: #7e57c9;
   --on-rest: #0b0b0b;
   --good: #0ca30c;
+  --warning: #c98a00;
   --critical: #d03b3b;
 }
 @media (prefers-color-scheme: dark) {
@@ -38,7 +40,9 @@
     --s-gpu: #d95926;
     --s-cpu: #199e70;
     --s-rest: #5c5b56;
+    --s-mon: #9473d9;
     --on-rest: #ffffff;
+    --warning: #e0a526;
   }
 }
 * { box-sizing: border-box; }
@@ -106,6 +110,16 @@ footer { color: var(--muted); font-size: 12px; line-height: 1.6; }
 .bill-stats .tile-value { font-variant-numeric: tabular-nums; }
 .progress { height: 6px; border-radius: 3px; background: var(--grid); margin-top: 16px; overflow: hidden; }
 .progress div { height: 100%; background: var(--s-wall); border-radius: 3px; }
+.bill-extra { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--grid); }
+@media (max-width: 760px) { .bill-extra { grid-template-columns: 1fr; } }
+.budget-bar { position: relative; height: 8px; border-radius: 4px; background: var(--grid); margin: 8px 0 4px; }
+.budget-bar .used { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 4px; background: var(--s-wall); }
+.budget-bar .proj { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text-2); }
+.budget-bar.warn .used { background: var(--warning); }
+.budget-bar.over .used { background: var(--critical); }
+.status-word.warn { color: var(--warning); font-weight: 600; }
+.status-word.over { color: var(--critical); font-weight: 600; }
+.status-word.ok { color: var(--good); font-weight: 600; }
 @media (max-width: 760px) { .bill-stats { grid-template-columns: 1fr 1fr; } .bill-stats > :first-child { grid-column: 1 / -1; } }
 
 button, .btn {
@@ -154,6 +168,7 @@ dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
       <span><i class="key" style="background:var(--s-gpu)"></i>GPU</span>
       <span><i class="key" style="background:var(--s-cpu)"></i>CPU</span>
       <span><i class="key" style="background:var(--s-rest)"></i>Rest of system + PSU loss</span>
+      <span id="leg-mon" hidden><i class="key" style="background:var(--s-mon)"></i>Monitor</span>
     </div>
   </section>
 
@@ -194,6 +209,12 @@ dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
       <summary>Show daily numbers</summary>
       <div class="table-wrap"><table id="daily-table"></table></div>
     </details>
+  </section>
+
+  <section class="card">
+    <h2>By hour of day</h2>
+    <div class="sub" id="hours-sub">kWh at the wall this period, added up for each hour of the day</div>
+    <div class="chart" id="hours-chart"><svg></svg><div class="tooltip"></div></div>
   </section>
 
   <section class="card">
@@ -242,6 +263,38 @@ dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
     </div>
     <p class="help">Pick the start date of any bill, such as the date of the last meter reading on
       your bill. Leave it empty to use calendar months starting on the 1st.</p>
+
+    <h3>Budget</h3>
+    <div class="row">
+      <label class="field">Budget per bill period
+        <input id="s-budget" type="number" min="0" step="any" inputmode="decimal" placeholder="0 = off">
+      </label>
+    </div>
+    <p class="help">You'll get a Windows notification when the projected bill goes over this, and
+      another if the bill itself reaches it. Each is sent once per bill period. 0 turns alerts off.</p>
+
+    <h3>Idle time and monitor</h3>
+    <div class="row">
+      <label class="field">Idle after (minutes)
+        <input id="s-idle" type="number" min="1" max="1440" step="1" inputmode="numeric">
+      </label>
+      <label class="field">Monitor power (W)
+        <input id="s-monitor" type="number" min="0" max="1000" step="any" inputmode="decimal" placeholder="0 = leave out">
+      </label>
+    </div>
+    <p class="help">The PC counts as idle after this long with no keyboard or mouse input, so you
+      can see what it costs while nobody's using it. Watching a video without touching anything
+      also counts as idle. The monitor is counted only while you're at the PC: check the label on
+      its back or its spec sheet for typical power use (often 15-40 W).</p>
+
+    <h3>CO&#8322;</h3>
+    <div class="row">
+      <label class="field">kg CO&#8322; per kWh
+        <input id="s-co2" type="number" min="0" max="5" step="any" inputmode="decimal" placeholder="0 = hide">
+      </label>
+    </div>
+    <p class="help">How much CO&#8322; your grid emits per unit of electricity. India's grid is about
+      0.7 kg per kWh. Leave at 0 to hide it.</p>
 
     <p class="error" id="s-error" role="alert"></p>
     <div class="actions">
@@ -339,17 +392,23 @@ function niceAxis(max, count = 4) {
 function dayMap() { const m = new Map(); for (const r of data.days) m.set(r[0], r); return m; }
 
 // Totals per bill period, keyed by period index. Cost uses each day's own price.
+// days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh]
+const emptyTotals = () => ({ days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0, idleH: 0, idleKWh: 0, idleCost: 0, mon: 0 });
 function cycleTotals() {
   const cycles = new Map();
-  for (const [date, on, cpu, gpu, wall] of data.days) {
+  for (const [date, on, cpu, gpu, wall, idleH = 0, idleKWh = 0, mon = 0] of data.days) {
     const k = cycleIndex(parseKey(date));
-    const t = cycles.get(k) || { days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0 };
+    const t = cycles.get(k) || emptyTotals();
     t.days++; t.on += on; t.cpu += cpu; t.gpu += gpu; t.wall += wall;
+    t.idleH += idleH; t.idleKWh += idleKWh; t.mon += mon;
     t.cost += costOf(date, wall) || 0;
+    t.idleCost += costOf(date, idleKWh) || 0;
     cycles.set(k, t);
   }
   return cycles;
 }
+const co2 = kwh => data.config.co2KgPerKWh > 0 ? kwh * data.config.co2KgPerKWh : null;
+const fmtCo2 = kg => (kg < 10 ? kg.toFixed(1) : Math.round(kg)) + ' kg CO₂';
 
 // Where the current period stands and where it's heading. The projection is the average per
 // calendar day so far (days the PC was off count as zero), measured from the period start or
@@ -357,7 +416,7 @@ function cycleTotals() {
 function currentPeriod() {
   const now = new Date();
   const c = cycleOf(now);
-  const t = cycleTotals().get(c.k) || { days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0 };
+  const t = cycleTotals().get(c.k) || emptyTotals();
   const firstLogged = data.days.length ? parseKey(data.days[0][0]) : now;
   const from = firstLogged > c.start ? firstLogged : c.start;
   const elapsed = Math.max(0, (now - from) / DAY_MS);
@@ -378,6 +437,7 @@ function render() {
   renderTiles();
   renderLive();
   renderDaily();
+  renderHours();
   renderMonths();
   renderAssumptions();
 }
@@ -389,14 +449,18 @@ function renderNow() {
   $('now-wall').innerHTML = Math.round(n.wallW) + '<small>W</small>';
   const parts = ['CPU ' + Math.round(n.cpuUtil) + '% busy'];
   if (!n.gpuOk) parts.push('GPU reading unavailable');
+  if (n.idle) parts.push('idle for ' + fmtDur(n.idleSec / 3600));
   parts.push('updated ' + fmtTimeSec(n.t));
   $('now-sub').textContent = parts.join(' · ');
+  $('leg-mon').hidden = !(data.config.monitorWatts > 0);
 
-  const rest = Math.max(0, n.wallW - n.cpuW - n.gpuW);
+  const monW = n.monW || 0;
+  const rest = Math.max(0, n.wallW - n.cpuW - n.gpuW - monW);
   const blocks = [
     { name: 'GPU', w: n.gpuW, color: 'var(--s-gpu)', ink: '#ffffff' },
     { name: 'CPU (estimated)', w: n.cpuW, color: 'var(--s-cpu)', ink: '#ffffff' },
     { name: 'Rest of system + PSU loss', w: rest, color: 'var(--s-rest)', ink: 'var(--on-rest)' },
+    { name: 'Monitor', w: monW, color: 'var(--s-mon)', ink: '#ffffff' },
   ];
   const width = seg.clientWidth;
   seg.innerHTML = '';
@@ -429,11 +493,13 @@ function renderBill() {
   }
   const todayRate = rateFor(dateKey(new Date()));
   const perHour = data.now ? data.now.wallW / 1000 * todayRate : null;
+  const kg = co2(t.wall);
   body.innerHTML =
     '<div class="bill-stats">' +
       `<div><div class="tile-label">So far this ${isCalendar() ? 'month' : 'period'}</div>` +
         `<div class="bill-main">${esc(fmtMoney(t.cost))}</div>` +
-        `<div class="tile-note">${fmtKWh(t.wall)} kWh · ${esc(fmtMoney(todayRate))} per kWh now</div></div>` +
+        `<div class="tile-note">${fmtKWh(t.wall)} kWh · ${esc(fmtMoney(todayRate))} per kWh now` +
+        `${kg === null ? '' : ' · ≈ ' + fmtCo2(kg)}</div></div>` +
       `<div><div class="tile-label">Projected bill</div>` +
         `<div class="tile-value">${projCost === null ? '&ndash;' : esc(fmtMoney(projCost))}</div>` +
         `<div class="tile-note">${projCost === null ? 'needs 3 days of logging' : 'at this pace, for the whole period'}</div></div>` +
@@ -441,7 +507,38 @@ function renderBill() {
         `<div class="tile-value">${perHour === null ? '&ndash;' : esc(fmtMoney(perHour))}<small>/hour</small></div>` +
         `<div class="tile-note">${data.now ? 'at ' + fmtW(data.now.wallW) : 'waiting for a reading'}</div></div>` +
     '</div>' +
-    `<div class="progress" title="${Math.min(dayNo, c.days)} of ${c.days} days"><div style="width:${Math.min(100, dayNo / c.days * 100).toFixed(1)}%"></div></div>`;
+    `<div class="progress" title="${Math.min(dayNo, c.days)} of ${c.days} days"><div style="width:${Math.min(100, dayNo / c.days * 100).toFixed(1)}%"></div></div>` +
+    '<div class="bill-extra">' + budgetHtml(t.cost, projCost) + idleHtml(t) + '</div>';
+}
+
+// Budget: how much is used, where the projection lands, and whether that's a problem.
+function budgetHtml(cost, projCost) {
+  const b = data.config.budget;
+  if (!(b > 0)) {
+    return '<div><div class="tile-label">Budget</div><div class="tile-note" style="margin-top:6px">No budget set. ' +
+      'Add one in Settings to get a Windows notification before the bill runs over.</div></div>';
+  }
+  const state = cost >= b ? 'over' : projCost !== null && projCost > b ? 'warn' : 'ok';
+  const word = { over: 'Over budget', warn: 'Heading over', ok: 'On track' }[state];
+  const usedPct = Math.min(100, cost / b * 100);
+  const marker = projCost === null ? '' :
+    `<div class="proj" style="left:calc(${Math.min(100, projCost / b * 100).toFixed(1)}% - 1px)" title="Projected: ${esc(fmtMoney(projCost))}"></div>`;
+  return `<div><div class="tile-label">Budget ${esc(fmtMoney(b))} · <span class="status-word ${state}">${word}</span></div>` +
+    `<div class="budget-bar ${state}" role="img" aria-label="${Math.round(cost / b * 100)}% of budget used">` +
+    `<div class="used" style="width:${usedPct.toFixed(1)}%"></div>${marker}</div>` +
+    `<div class="tile-note">${esc(fmtMoney(cost))} used (${Math.round(cost / b * 100)}%)` +
+    (projCost === null ? '' : ` · projected ${esc(fmtMoney(projCost))} (line)`) + '</div></div>';
+}
+
+// Idle: what the PC cost while nobody was at the keyboard or mouse.
+function idleHtml(t) {
+  if (!data.config.idleTimerOk) {
+    return '<div><div class="tile-label">While idle</div><div class="tile-note" style="margin-top:6px">Idle detection isn’t available on this PC.</div></div>';
+  }
+  const share = t.cost > 0 ? Math.round(t.idleCost / t.cost * 100) : 0;
+  return `<div><div class="tile-label">While idle (no input for ${data.config.idleMinutes}+ min)</div>` +
+    `<div class="tile-value">${esc(fmtMoney(t.idleCost))}</div>` +
+    `<div class="tile-note">${fmtDur(t.idleH)} idle · ${share}% of this ${isCalendar() ? 'month' : 'period'}’s bill</div></div>`;
 }
 
 function renderTiles() {
@@ -455,7 +552,8 @@ function renderTiles() {
   if (today) {
     $('t-today').innerHTML = fmtKWh(today[4]) + '<small>kWh</small>';
     const cost = money(todayKey, today[4]);
-    $('t-today-note').textContent = 'on for ' + fmtDur(today[1]) + (cost ? ' · ≈ ' + cost : '');
+    const idle = today[5] > 0 ? ' · idle ' + fmtDur(today[5]) : '';
+    $('t-today-note').textContent = 'on for ' + fmtDur(today[1]) + idle + (cost ? ' · ≈ ' + cost : '');
     $('t-avg').innerHTML = (today[1] > 0 ? Math.round(today[4] * 1000 / today[1]) : 0) + '<small>W</small>';
     $('t-avg-note').textContent = 'while the PC was on';
   }
@@ -650,13 +748,74 @@ function renderDaily() {
 
   // Table view of the same numbers.
   const showCost = hasPrice();
-  let t = '<tr><th>Date</th><th>On for</th><th>CPU kWh</th><th>GPU kWh</th><th>Wall kWh</th>' + (showCost ? '<th>Cost</th>' : '') + '</tr>';
+  let t = '<tr><th>Date</th><th>On for</th><th>Idle</th><th>CPU kWh</th><th>GPU kWh</th><th>Wall kWh</th>' + (showCost ? '<th>Cost</th>' : '') + '</tr>';
   vals.forEach((r, i) => {
     if (!r) return;
-    t += `<tr><td>${fmtDay(dates[i])}</td><td>${fmtDur(r[1])}</td><td>${fmtKWh(r[2])}</td><td>${fmtKWh(r[3])}</td><td>${fmtKWh(r[4])}</td>` +
+    t += `<tr><td>${fmtDay(dates[i])}</td><td>${fmtDur(r[1])}</td><td>${fmtDur(r[5] || 0)}</td><td>${fmtKWh(r[2])}</td><td>${fmtKWh(r[3])}</td><td>${fmtKWh(r[4])}</td>` +
       (showCost ? `<td>${esc(money(r[0], r[4]))}</td>` : '') + '</tr>';
   });
   $('daily-table').innerHTML = t;
+}
+
+// ---------- hour-of-day bar chart ----------
+// kWh this bill period, added up per hour of the day (0-23), to show when the PC costs most.
+function renderHours() {
+  const box = $('hours-chart');
+  const svg = box.querySelector('svg');
+  const tip = box.querySelector('.tooltip');
+  const c = cycleOf(new Date());
+  const startKey = dateKey(c.start), endKey = dateKey(c.end);
+  const kwh = new Array(24).fill(0), cost = new Array(24).fill(0);
+  for (const [date, hour, wall] of data.hours || []) {
+    if (date < startKey || date >= endKey) continue;
+    kwh[hour] += wall;
+    cost[hour] += costOf(date, wall) || 0;
+  }
+  const total = kwh.reduce((a, b) => a + b, 0);
+  $('hours-sub').textContent = 'kWh at the wall during ' + cycleLabel(c) + ', added up for each hour of the day';
+
+  const W = box.clientWidth, H = 180;
+  const m = { l: 40, r: 8, t: 10, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const ax = niceAxis(Math.max(0.05, ...kwh));
+  const Y = v => m.t + ih - v / ax.max * ih;
+  const band = iw / 24;
+  const bw = Math.max(2, Math.min(24, band - 3));
+  let s = '';
+  for (let v = 0; v <= ax.max + 1e-9; v += ax.step) {
+    const yy = Y(v);
+    s += `<line x1="${m.l}" x2="${m.l + iw}" y1="${yy}" y2="${yy}" stroke="${v === 0 ? 'var(--axis)' : 'var(--grid)'}" stroke-width="1"/>`;
+    s += `<text x="${m.l - 8}" y="${yy + 4}" text-anchor="end">${+v.toFixed(3)}</text>`;
+  }
+  for (let h = 0; h < 24; h++) {
+    const cx = m.l + band * h + band / 2;
+    if (h % 3 === 0) s += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${pad(h)}:00</text>`;
+    if (kwh[h] <= 0) continue;
+    const top = Y(kwh[h]), x = cx - bw / 2, bh = m.t + ih - top;
+    const rr = Math.min(4, bh, bw / 2);
+    s += `<path d="M${x},${top + bh} V${top + rr} Q${x},${top} ${x + rr},${top} H${x + bw - rr} Q${x + bw},${top} ${x + bw},${top + rr} V${top + bh} Z" fill="var(--s-wall)"/>`;
+  }
+  if (total === 0) s += `<text x="${m.l + iw / 2}" y="${m.t + ih / 2}" text-anchor="middle">No hourly data for this period yet</text>`;
+  for (let h = 0; h < 24; h++) s += `<rect data-h="${h}" x="${m.l + band * h}" y="${m.t}" width="${band}" height="${ih}" fill="transparent"/>`;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('height', H);
+  svg.innerHTML = s;
+
+  svg.querySelectorAll('rect[data-h]').forEach(el => {
+    el.addEventListener('mouseenter', () => {
+      const h = +el.dataset.h;
+      let html = `<div class="t-head">${pad(h)}:00 – ${pad((h + 1) % 24)}:00</div>` +
+        `<div class="t-row"><i class="key" style="background:var(--s-wall)"></i>Wall<b>${fmtKWh(kwh[h])} kWh</b></div>` +
+        `<div class="t-row">Share of period<b>${total > 0 ? Math.round(kwh[h] / total * 100) : 0}%</b></div>`;
+      if (hasPrice()) html += `<div class="t-row">Cost<b>≈ ${esc(fmtMoney(cost[h]))}</b></div>`;
+      tip.innerHTML = html;
+      tip.style.display = 'block';
+      const cx = m.l + band * h + band / 2;
+      tip.style.left = (cx + 14 + tip.offsetWidth > W ? cx - 14 - tip.offsetWidth : cx + 14) + 'px';
+      tip.style.top = m.t + 'px';
+    });
+    el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+  });
 }
 
 // ---------- bill history (one row per month or bill period) ----------
@@ -666,12 +825,15 @@ function renderMonths() {
   $('month-title').textContent = isCalendar() ? 'By month' : 'By bill period';
   if (!cycles.length) { el.innerHTML = '<tr><td class="empty">Nothing logged yet</td></tr>'; return; }
   const showCost = hasPrice();
+  const showCo2 = data.config.co2KgPerKWh > 0;
   const currentK = cycleIndex(new Date());
-  let s = `<tr><th>${isCalendar() ? 'Month' : 'Period'}</th><th>Days logged</th><th>Hours on</th><th>CPU kWh</th><th>GPU kWh</th><th>Wall kWh</th>` + (showCost ? '<th>Cost</th>' : '') + '</tr>';
+  let s = `<tr><th>${isCalendar() ? 'Month' : 'Period'}</th><th>Days logged</th><th>Hours on</th><th>Hours idle</th><th>CPU kWh</th><th>GPU kWh</th><th>Wall kWh</th>` +
+    (showCo2 ? '<th>CO₂</th>' : '') + (showCost ? '<th>Idle cost</th><th>Cost</th>' : '') + '</tr>';
   for (const [k, t] of cycles) {
     const label = cycleLabel(cycleAt(k)) + (k === currentK ? ' (so far)' : '');
-    s += `<tr><td>${label}</td><td>${t.days}</td><td>${t.on.toFixed(1)}</td><td>${fmtKWh(t.cpu)}</td><td>${fmtKWh(t.gpu)}</td><td><b>${fmtKWh(t.wall)}</b></td>` +
-      (showCost ? `<td>${esc(fmtMoney(t.cost))}</td>` : '') + '</tr>';
+    s += `<tr><td>${label}</td><td>${t.days}</td><td>${t.on.toFixed(1)}</td><td>${t.idleH.toFixed(1)}</td><td>${fmtKWh(t.cpu)}</td><td>${fmtKWh(t.gpu)}</td><td><b>${fmtKWh(t.wall)}</b></td>` +
+      (showCo2 ? `<td>${fmtCo2(co2(t.wall))}</td>` : '') +
+      (showCost ? `<td>${esc(fmtMoney(t.idleCost))}</td><td><b>${esc(fmtMoney(t.cost))}</b></td>` : '') + '</tr>';
   }
   el.innerHTML = s;
 }
@@ -682,7 +844,10 @@ function renderAssumptions() {
     'These are estimates. GPU power is measured by the NVIDIA driver. CPU power is estimated from CPU usage, ' +
     `between ${c.cpuIdleWatts} W idle and ${c.cpuMaxWatts} W at full load. The rest of the system ` +
     `(motherboard, RAM, drives, fans) is assumed to draw ${c.otherWatts} W, and the power supply is assumed to be ` +
-    `${Math.round(c.psuEfficiency * 100)}% efficient. The monitor is not included. Change these in config.json. ` +
+    `${Math.round(c.psuEfficiency * 100)}% efficient. ` +
+    (c.monitorWatts > 0 ? `The monitor is counted as ${c.monitorWatts} W while you're at the PC. ` : 'The monitor is not included. ') +
+    'Change these in config.json. ' +
+    `The PC counts as idle after ${c.idleMinutes} minutes with no keyboard or mouse input. ` +
     'Costs use the price per kWh only, not fixed charges or taxes on your bill.';
 }
 
@@ -715,6 +880,10 @@ function openSettings() {
   $('s-currency').value = c.currency;
   $('s-months').value = String(c.billCycleMonths);
   $('s-start').value = c.billCycleStart;
+  $('s-budget').value = c.budget > 0 ? c.budget : '';
+  $('s-idle').value = c.idleMinutes;
+  $('s-monitor').value = c.monitorWatts > 0 ? c.monitorWatts : '';
+  $('s-co2').value = c.co2KgPerKWh > 0 ? c.co2KgPerKWh : '';
   $('s-new-rate').value = '';
   $('s-new-from').value = dateKey(new Date());
   $('s-error').textContent = '';
@@ -748,6 +917,11 @@ async function saveSettings(e) {
     prices: draftPrices,
     billCycleStart: $('s-start').value,
     billCycleMonths: Number($('s-months').value),
+    // Empty boxes mean "off" (0); idle time falls back to the default 10 minutes.
+    budget: Number($('s-budget').value) || 0,
+    idleMinutes: Number($('s-idle').value) || 10,
+    monitorWatts: Number($('s-monitor').value) || 0,
+    co2KgPerKWh: Number($('s-co2').value) || 0,
   };
   $('s-save').disabled = true;
   try {

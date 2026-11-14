@@ -5,8 +5,12 @@
   "CpuMaxWatts": 88,
   "OtherWatts": 40,
   "PsuEfficiency": 0.88,
+  "MonitorWatts": 0,
+  "IdleMinutes": 10,
   "Currency": "",
   "Prices": [],
   "BillCycleStart": "",
-  "BillCycleMonths": 1
+  "BillCycleMonths": 1,
+  "Budget": 0,
+  "Co2KgPerKWh": 0
 }

@@ -1,0 +1,127 @@
+# Tests for core.ps1 (prices, bill periods, CSV files, budget alerts).
+# No modules needed; runs on Windows PowerShell 5.1:
+#
+#   powershell -ExecutionPolicy Bypass -File .\tests\core.tests.ps1
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\core.ps1')
+
+$script:passed = 0
+$script:failed = 0
+
+function Check([string]$Name, $Actual, $Expected) {
+    if ("$Actual" -ceq "$Expected") { $script:passed++; return }
+    $script:failed++
+    Write-Host "FAIL: $Name`n  expected: $Expected`n  actual:   $Actual" -ForegroundColor Red
+}
+
+function Check-Throws([string]$Name, [scriptblock]$Code, [string]$MessageLike) {
+    try { & $Code } catch {
+        if ($_.Exception.Message -like $MessageLike) { $script:passed++; return }
+        $script:failed++
+        Write-Host "FAIL: $Name`n  expected error like: $MessageLike`n  actual error: $($_.Exception.Message)" -ForegroundColor Red
+        return
+    }
+    $script:failed++
+    Write-Host "FAIL: $Name (no error was thrown)" -ForegroundColor Red
+}
+
+function D([string]$Key) { [DateTime]::ParseExact($Key, 'yyyy-MM-dd', $Inv) }
+function Key($Cycle) { (ConvertTo-DateKey $Cycle.Start) + '..' + (ConvertTo-DateKey $Cycle.End) }
+
+# ---- number formatting ignores the Windows region setting ----------------------------------
+
+$culture = [Threading.Thread]::CurrentThread.CurrentCulture
+try {
+    [Threading.Thread]::CurrentThread.CurrentCulture = 'de-DE'   # uses ',' as the decimal point
+    Check 'Num uses a dot in any region' (Num 1.5 2) '1.50'
+    Check 'JsonNum uses a dot in any region' (JsonNum 0.88) '0.88'
+    $parsed = ConvertFrom-DailyCsv @('Date,OnHours,CpuKWh,GpuKWh,WallKWh', '2026-11-10,1.5,0.1,0.2,0.5')
+    Check 'CSV parsing uses a dot in any region' $parsed.Rows['2026-11-10'].WallWh 500
+} finally { [Threading.Thread]::CurrentThread.CurrentCulture = $culture }
+
+Check 'Format-Money' (Format-Money 'Rs ' 12.345) 'Rs 12.35'
+
+# ---- price lists ----------------------------------------------------------------------------
+
+$prices = @(ConvertTo-PriceList @(@{ From = '2027-04-01'; Rate = 9 }, @{ From = ''; Rate = '8' }))
+Check 'prices are sorted, start price first' (($prices | ForEach-Object { "$($_.From)=$($_.Rate)" }) -join ' ') '=8 2027-04-01=9'
+Check 'empty input gives no prices' @(ConvertTo-PriceList @()).Count 0
+Check-Throws 'rejects a duplicate start date' { ConvertTo-PriceList @(@{ From = '2027-01-01'; Rate = 1 }, @{ From = '2027-01-01'; Rate = 2 }) } '*same day*'
+Check-Throws 'rejects a bad date' { ConvertTo-PriceList @(@{ From = '2027-13-01'; Rate = 1 }) } '*not a valid date*'
+Check-Throws 'rejects a non-number' { ConvertTo-PriceList @(@{ From = ''; Rate = 'abc' }) } '*not a valid number*'
+Check-Throws 'rejects a negative price' { ConvertTo-PriceList @(@{ From = ''; Rate = -1 }) } '*not a valid number*'
+
+Check 'no price set gives null' ($null -eq (Get-RateFor @() '2026-11-15')) $true
+Check 'first price covers earlier days' (Get-RateFor $prices '2020-01-01') 8
+Check 'price on its start day' (Get-RateFor $prices '2027-04-01') 9
+Check 'price after its start day' (Get-RateFor $prices '2030-01-01') 9
+Check 'old price the day before a change' (Get-RateFor $prices '2027-03-31') 8
+
+# ---- bill periods ---------------------------------------------------------------------------
+
+Check 'calendar month' (Key (Get-Cycle '' 1 (D '2026-11-15'))) '2026-11-01..2026-12-01'
+Check 'calendar month length' (Get-Cycle '' 1 (D '2026-11-15')).Days 30
+Check 'custom start day' (Key (Get-Cycle '2026-01-12' 1 (D '2026-11-15'))) '2026-11-12..2026-12-12'
+Check 'custom start day, before it in the month' (Key (Get-Cycle '2026-01-12' 1 (D '2026-11-05'))) '2026-10-12..2026-11-12'
+Check 'the 31st falls on 28 Feb' (Key (Get-Cycle '2026-01-31' 1 (D '2026-02-28'))) '2026-02-28..2026-03-31'
+Check '1 Mar is still in the period from 28 Feb' (Key (Get-Cycle '2026-01-31' 1 (D '2026-03-01'))) '2026-02-28..2026-03-31'
+Check 'the 31st in a leap year falls on 29 Feb' (Key (Get-Cycle '2026-01-31' 1 (D '2028-02-29'))) '2028-02-29..2028-03-31'
+Check 'two-month period across new year' (Key (Get-Cycle '2026-12-12' 2 (D '2027-01-05'))) '2026-12-12..2027-02-12'
+Check 'two-month period before the anchor' (Key (Get-Cycle '2026-12-12' 2 (D '2026-11-15'))) '2026-10-12..2026-12-12'
+Check 'two-month period length' (Get-Cycle '2026-10-31' 2 (D '2026-11-15')).Days 61
+Check 'period label' (Format-Cycle (Get-Cycle '2026-12-12' 2 (D '2027-01-05'))) '12 Dec 2026 - 11 Feb 2027'
+
+# ---- period status and budget alerts --------------------------------------------------------
+
+$days = @{
+    '2026-10-20' = @{ WallWh = 5000 }   # previous period, must not count
+    '2026-11-01' = @{ WallWh = 1000 }
+    '2026-11-05' = @{ WallWh = 2000 }
+}
+$cfg = @{ BillCycleStart = ''; BillCycleMonths = 1
+          Prices = @(@{ From = ''; Rate = 8 }, @{ From = '2026-11-05'; Rate = 10 }) }
+$st = Get-PeriodStatus $days $cfg (D '2026-11-11')
+Check 'energy this period' $st.WallKWh 3
+Check 'cost uses each day''s price' $st.Cost 28
+# 10 days elapsed, 3 kWh -> 9 kWh over 30 days; the 6 kWh still to come at today's price (10)
+Check 'projected bill' $st.ProjCost 88
+Check 'no projection before 3 days' ($null -eq (Get-PeriodStatus $days $cfg (D '2026-11-02')).ProjCost) $true
+$cfg.Prices = @()
+Check 'no cost without a price' ($null -eq (Get-PeriodStatus $days $cfg (D '2026-11-11')).Cost) $true
+
+$alerts = @(Get-BudgetAlerts $st 50 'Rs ')
+Check 'projected over budget' $alerts[0].Key '2026-11-01|50|projected'
+Check 'alert text' $alerts[0].Text 'At this pace the bill for 1 Nov - 30 Nov 2026 will be about Rs 88.00, over your Rs 50.00 budget.'
+Check 'budget reached' @(Get-BudgetAlerts $st 20 'Rs ')[0].Key '2026-11-01|20|reached'
+Check 'on track: no alert' @(Get-BudgetAlerts $st 100 'Rs ').Count 0
+Check 'no budget: no alert' @(Get-BudgetAlerts $st 0 'Rs ').Count 0
+
+# ---- data files -----------------------------------------------------------------------------
+
+$old = ConvertFrom-DailyCsv @('Date,OnHours,CpuKWh,GpuKWh,WallKWh', '2026-11-10,3.000,0.1000,0.2000,0.5000')
+Check 'old 5-column rows load' $old.Rows['2026-11-10'].WallWh 500
+Check 'old rows get zero idle' $old.Rows['2026-11-10'].IdleSec 0
+
+$bad = ConvertFrom-DailyCsv @('header', '2026-11-10,1,2', 'not-a-date,1,1,1,1', '2026-11-11,1,x,1,1', '')
+Check 'bad lines are reported, blank lines ignored' $bad.Bad.Count 3
+Check 'bad lines are skipped' $bad.Rows.Count 0
+
+$d = New-DayRecord
+$d.OnSec = 7200; $d.CpuWh = 150; $d.GpuWh = 250; $d.WallWh = 600; $d.IdleSec = 1800; $d.IdleWh = 80; $d.MonitorWh = 40
+$text = Format-DailyCsv @{ '2026-11-15' = $d }
+Check 'daily.csv format' ($text.Trim() -split "`r?`n")[1] '2026-11-15,2.000,0.1500,0.2500,0.6000,0.500,0.0800,0.0400'
+$back = (ConvertFrom-DailyCsv ($text.Trim() -split "`r?`n")).Rows['2026-11-15']
+Check 'daily.csv round trip' "$($back.OnSec) $($back.WallWh) $($back.IdleSec) $($back.IdleWh) $($back.MonitorWh)" '7200 600 1800 80 40'
+
+$hours = @{ '2026-11-15 09' = 120.5; '2026-11-15 23' = 10 }
+$htext = Format-HourlyCsv $hours
+Check 'hourly.csv format' (($htext.Trim() -split "`r?`n") -join '|') 'Date,Hour,WallKWh|2026-11-15,9,0.12050|2026-11-15,23,0.01000'
+$hback = ConvertFrom-HourlyCsv ($htext.Trim() -split "`r?`n")
+Check 'hourly.csv round trip' $hback.Rows['2026-11-15 09'] 120.5
+Check 'hourly.csv rejects hour 24' (ConvertFrom-HourlyCsv @('h', '2026-11-15,24,1')).Bad.Count 1
+
+# ---- result ---------------------------------------------------------------------------------
+
+Write-Host "$script:passed passed, $script:failed failed"
+if ($script:failed) { exit 1 }
