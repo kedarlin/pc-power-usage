@@ -24,6 +24,7 @@
   --good: #0ca30c;
   --warning: #c98a00;
   --critical: #d03b3b;
+  --cell: #efeee9;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -43,9 +44,18 @@
     --s-mon: #9473d9;
     --on-rest: #ffffff;
     --warning: #e0a526;
+    --cell: #242423;
   }
 }
+/* Calendar heat-map shades: the series blue mixed into the card colour, light to full. */
+:root {
+  --heat-1: color-mix(in srgb, var(--s-wall) 22%, var(--surface));
+  --heat-2: color-mix(in srgb, var(--s-wall) 45%, var(--surface));
+  --heat-3: color-mix(in srgb, var(--s-wall) 72%, var(--surface));
+  --heat-4: var(--s-wall);
+}
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: var(--page);
@@ -53,7 +63,8 @@ body {
   font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 48px; }
-header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.head-left { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 h1 { font-size: 20px; font-weight: 600; margin: 0; }
 h2 { font-size: 15px; font-weight: 600; margin: 0; }
 .sub { color: var(--text-2); font-size: 13px; margin: 2px 0 12px; }
@@ -150,15 +161,84 @@ dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
 #s-prices td { padding: 6px 8px; }
 .error { color: var(--critical); font-size: 13px; min-height: 1.4em; margin: 12px 0 0; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+
+/* ---- Live / History switch and the Month / Year switch ---- */
+.tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: var(--grid); }
+.tabs button { border: none; background: transparent; color: var(--text-2); padding: 5px 14px; border-radius: 7px; }
+.tabs button[aria-selected="true"] { background: var(--surface); color: var(--text-1); font-weight: 600; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); }
+
+/* ---- History ---- */
+.h-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.h-nav { display: flex; align-items: center; gap: 6px; }
+.h-nav button { width: 34px; height: 34px; padding: 0; font-size: 18px; line-height: 1; }
+.h-nav button:disabled { opacity: 0.35; cursor: default; }
+.h-title { font-size: 24px; font-weight: 600; margin: 0 6px; min-width: 9ch; text-align: center; }
+.h-actions { display: flex; align-items: center; gap: 10px; }
+#h-sub { margin: 6px 0 16px; }
+.tiles .tile-value { font-variant-numeric: tabular-nums; }
+.h-split { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; margin-bottom: 16px; }
+.h-split > .card { margin: 0; }
+@media (max-width: 760px) { .h-split { grid-template-columns: 1fr; } }
+
+.scale { display: flex; align-items: center; gap: 3px; color: var(--muted); font-size: 12px; }
+.scale i { width: 12px; height: 12px; border-radius: 3px; background: var(--cell); }
+.scale span { margin: 0 4px; }
+.l1 { background: var(--heat-1) !important; }
+.l2 { background: var(--heat-2) !important; }
+.l3 { background: var(--heat-3) !important; }
+.l4 { background: var(--heat-4) !important; }
+
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; margin-top: 12px; }
+.cal .dow { color: var(--muted); font-size: 11px; text-align: center; }
+.cal .d {
+  aspect-ratio: 1 / 0.8; min-width: 0; padding: 6px 7px; border-radius: 8px; border: none;
+  background: var(--cell); color: var(--text-1); text-align: left;
+  display: flex; flex-direction: column; justify-content: space-between;
+}
+.cal .d .n { font-size: 12px; color: var(--text-2); }
+.cal .d .v { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cal .d.l3, .cal .d.l4, .cal .d.l3 .n, .cal .d.l4 .n { color: #fff; }
+.cal .d.today { box-shadow: inset 0 0 0 2px var(--text-1); }
+.cal .d.sel { outline: 2px solid var(--s-wall); outline-offset: 2px; }
+.cal .d:disabled { background: transparent; border: 1px dashed var(--grid); cursor: default; }
+.cal .d:disabled .n { color: var(--muted); }
+@media (max-width: 480px) { .cal { gap: 4px; } .cal .d { padding: 4px; } .cal .d .v { font-size: 10px; } .cal .d .n { font-size: 10px; } }
+
+.day-big { font-size: 40px; font-weight: 600; line-height: 1.1; margin: 8px 0 4px; font-variant-numeric: tabular-nums; }
+.day-big small { font-size: 18px; font-weight: 500; color: var(--text-2); margin-left: 4px; }
+.day-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; margin: 14px 0 4px; padding-top: 14px; border-top: 1px solid var(--grid); }
+.day-stats b { display: block; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.mini-h { font-size: 13px; font-weight: 600; margin: 18px 0 8px; }
+
+.minis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 22px 28px; margin-top: 14px; }
+@media (max-width: 760px) { .minis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.mini { display: block; align-self: start; border: none; background: none; padding: 6px; margin: -6px; border-radius: 10px; text-align: left; color: var(--text-1); }
+.mini:hover { background: var(--page); }
+.mini .mh { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+.mini .mh span { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.mini .mg { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; margin-top: 6px; }
+.mini .mg i { aspect-ratio: 1; border-radius: 3px; background: var(--cell); }
+.mini .mg i.f { background: transparent; box-shadow: inset 0 0 0 1px var(--grid); }
+.mini .mg i.p { visibility: hidden; }
+
+#story { max-width: 460px; }
+#story-img { display: block; width: auto; max-width: 100%; max-height: 62vh; margin: 12px auto 4px; border-radius: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3); }
 </style>
 </head>
 <body>
 <main>
   <header>
-    <h1>PC power usage</h1>
+    <div class="head-left">
+      <h1>PC power usage</h1>
+      <div class="tabs" role="tablist" aria-label="View">
+        <button type="button" role="tab" id="tab-live" aria-selected="true">Live</button>
+        <button type="button" role="tab" id="tab-history" aria-selected="false">History</button>
+      </div>
+    </div>
     <div id="status" class="status"><span class="icon">&#8230;</span><span id="status-text">Connecting</span></div>
   </header>
 
+  <div id="view-live">
   <section class="card">
     <div class="hero-label">Drawing from the wall now (estimated)</div>
     <div class="hero" id="now-wall">&ndash;</div>
@@ -224,7 +304,78 @@ dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
   </section>
 
   <footer id="assumptions"></footer>
+  </div>
+
+  <div id="view-history" hidden>
+    <div class="h-bar">
+      <div class="h-nav">
+        <button type="button" id="h-prev" aria-label="Previous">&#8249;</button>
+        <h2 class="h-title" id="h-title">&nbsp;</h2>
+        <button type="button" id="h-next" aria-label="Next">&#8250;</button>
+      </div>
+      <div class="h-actions">
+        <div class="tabs" role="tablist" aria-label="Range">
+          <button type="button" role="tab" id="h-mode-month" aria-selected="true">Month</button>
+          <button type="button" role="tab" id="h-mode-year" aria-selected="false">Year</button>
+        </div>
+        <button type="button" class="primary" id="h-share">Share as story</button>
+      </div>
+    </div>
+    <div class="sub" id="h-sub">&nbsp;</div>
+
+    <section class="tiles">
+      <div class="card"><div class="tile-label" id="h-t1-label">Used</div><div class="tile-value" id="h-t1">&ndash;</div><div class="tile-note" id="h-t1-note"></div></div>
+      <div class="card"><div class="tile-label">PC on</div><div class="tile-value" id="h-t2">&ndash;</div><div class="tile-note" id="h-t2-note"></div></div>
+      <div class="card"><div class="tile-label">Idle</div><div class="tile-value" id="h-t3">&ndash;</div><div class="tile-note" id="h-t3-note"></div></div>
+      <div class="card"><div class="tile-label" id="h-t4-label">Busiest day</div><div class="tile-value" id="h-t4">&ndash;</div><div class="tile-note" id="h-t4-note"></div></div>
+    </section>
+
+    <div id="h-month">
+      <div class="h-split">
+        <section class="card">
+          <div class="card-head">
+            <h2>Calendar</h2>
+            <div class="scale" aria-hidden="true"><span>Less</span><i></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span>More</span></div>
+          </div>
+          <div class="cal" id="h-cal"></div>
+        </section>
+        <section class="card" id="h-day"></section>
+      </div>
+      <section class="card">
+        <h2>Per day</h2>
+        <div class="sub">kWh at the wall. Click a bar to open that day.</div>
+        <div class="chart" id="h-days-chart"><svg></svg><div class="tooltip"></div></div>
+      </section>
+    </div>
+
+    <div id="h-year" hidden>
+      <section class="card">
+        <h2>Per month</h2>
+        <div class="sub">kWh at the wall. Click a bar to open that month.</div>
+        <div class="chart" id="h-months-chart"><svg></svg><div class="tooltip"></div></div>
+      </section>
+      <section class="card">
+        <div class="card-head">
+          <h2>Every day of the year</h2>
+          <div class="scale" aria-hidden="true"><span>Less</span><i></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span>More</span></div>
+        </div>
+        <div class="minis" id="h-minis"></div>
+      </section>
+    </div>
+  </div>
 </main>
+
+<dialog id="story" aria-labelledby="story-title">
+  <h2 id="story-title">Share as a story</h2>
+  <p class="help">Sized for an Instagram story (1080 &times; 1920). Save it, send it to your phone and post it.
+    The image is made right here in your browser; nothing is uploaded.</p>
+  <img id="story-img" alt="Story image preview">
+  <div class="actions">
+    <button type="button" id="story-close">Close</button>
+    <button type="button" id="story-native" hidden>Share&hellip;</button>
+    <button type="button" class="primary" id="story-save">Save image</button>
+  </div>
+</dialog>
 
 <dialog id="settings" aria-labelledby="settings-title">
   <form id="settings-form" novalidate>
@@ -309,6 +460,7 @@ dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
 const $ = id => document.getElementById(id);
 let data = null;
 let lastOk = 0;
+let view = 'live';   // 'live' or 'history'
 const DAY_MS = 86400000;
 
 // ---------- formatting ----------
@@ -431,7 +583,9 @@ function currentPeriod() {
 }
 
 // ---------- render ----------
+// Only the visible view is drawn: charts measure their box, which is 0 wide while hidden.
 function render() {
+  if (view === 'history') { renderHistory(); return; }
   renderNow();
   renderBill();
   renderTiles();
@@ -851,6 +1005,461 @@ function renderAssumptions() {
     'Costs use the price per kWh only, not fixed charges or taxes on your bill.';
 }
 
+// ---------- history: calendar month and year views ----------
+// Everything here is worked out from data.days (one row per day, kept forever), so nothing
+// extra is stored. Energy and time only: no money, since prices and bill periods change.
+const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const hist = { mode: 'month', y: new Date().getFullYear(), m: new Date().getMonth(), sel: dateKey(new Date()) };
+
+const monthStart = (y, m) => dateKey(new Date(y, m, 1));
+const daysIn = (y, m) => new Date(y, m + 1, 0).getDate();
+const mondayOffset = (y, m) => (new Date(y, m, 1).getDay() + 6) % 7;   // weeks start on Monday
+const fmtHrs = h => h < 10 ? h.toFixed(1) : Math.round(h).toLocaleString();
+
+// Totals over date keys from (inclusive) to (exclusive): kWh, hours on/idle, days used, busiest day.
+function rangeStats(from, to) {
+  const s = { wall: 0, on: 0, idle: 0, days: 0, best: null };
+  for (const r of data.days) {
+    if (r[0] < from || r[0] >= to) continue;
+    s.wall += r[4]; s.on += r[1]; s.idle += r[5] || 0;
+    if (r[1] > 0) s.days++;
+    if (r[4] > 0 && (!s.best || r[4] > s.best[4])) s.best = r;
+  }
+  return s;
+}
+
+// Shade 0-4 for a day's kWh, relative to the biggest day on show.
+const heatLevel = (v, max) => v > 0 && max > 0 ? Math.min(4, Math.ceil(v / max * 4)) : 0;
+const pctChange = (cur, prev) => { const p = Math.round((cur - prev) / prev * 100); return (p >= 0 ? '▲ ' : '▼ ') + Math.abs(p) + '%'; };
+
+// What's on screen, for both the page and the story image.
+function histSummary() {
+  const now = new Date(), todayKey = dateKey(now);
+  if (hist.mode === 'month') {
+    const { y, m } = hist;
+    const from = monthStart(y, m), to = monthStart(y, m + 1);
+    const st = rangeStats(from, to);
+    const current = todayKey >= from && todayKey < to;
+    const prev = rangeStats(monthStart(y, m - 1), from);
+    // Comparing a month in progress with a whole one would mislead, so only finished months.
+    const cmp = !current && prev.wall > 0 && st.wall > 0 ? pctChange(st.wall, prev.wall) + ' vs ' + MONTHS_LONG[(m + 11) % 12] : null;
+    let max = 0;
+    for (const r of data.days) if (r[0] >= from && r[0] < to) max = Math.max(max, r[4]);
+    return { title: MONTHS_LONG[m] + ' ' + y, current, st, cmp, max, n: daysIn(y, m), dayNo: now.getDate() };
+  }
+  const y = hist.y;
+  const from = y + '-01-01', to = (y + 1) + '-01-01';
+  const st = rangeStats(from, to);
+  const current = now.getFullYear() === y;
+  const prev = rangeStats((y - 1) + '-01-01', from);
+  const cmp = !current && prev.wall > 0 && st.wall > 0 ? pctChange(st.wall, prev.wall) + ' vs ' + (y - 1) : null;
+  const months = MONTHS.map((_, m) => rangeStats(monthStart(y, m), monthStart(y, m + 1)));
+  let bestM = -1;
+  months.forEach((s, m) => { if (s.wall > 0 && (bestM < 0 || s.wall > months[bestM].wall)) bestM = m; });
+  const monthsUsed = months.filter(s => s.days > 0).length;
+  return { title: String(y), current, st, cmp, months, bestM, monthsUsed, max: st.best ? st.best[4] : 0 };
+}
+
+// Earliest month/year that can be shown (the first logged day) and the latest (now).
+function histLimits() {
+  const now = new Date();
+  const first = data.days.length ? parseKey(data.days[0][0]) : now;
+  return { first, now };
+}
+
+function histMove(step) {
+  if (hist.mode === 'month') {
+    const d = new Date(hist.y, hist.m + step, 1);
+    hist.y = d.getFullYear(); hist.m = d.getMonth();
+    const now = new Date();
+    hist.sel = hist.y === now.getFullYear() && hist.m === now.getMonth() ? dateKey(now) : null;
+  } else {
+    hist.y += step;
+  }
+  renderHistory();
+}
+
+function histOpenMonth(m) {
+  hist.mode = 'month'; hist.m = m;
+  const now = new Date();
+  hist.sel = hist.y === now.getFullYear() && m === now.getMonth() ? dateKey(now) : null;
+  renderHistory();
+}
+
+function histSetMode(mode) {
+  if (mode === hist.mode) return;
+  hist.mode = mode;
+  if (mode === 'year') { renderHistory(); return; }
+  // Back to a month in the year being viewed, kept within the months that have data.
+  const { first, now } = histLimits();
+  const lo = first.getFullYear() * 12 + first.getMonth(), hi = now.getFullYear() * 12 + now.getMonth();
+  const v = Math.min(hi, Math.max(lo, hist.y * 12 + hist.m));
+  hist.y = Math.floor(v / 12);
+  histOpenMonth(v % 12);
+}
+
+function renderHistory() {
+  const sum = histSummary();
+  const { first, now } = histLimits();
+  const isMonth = hist.mode === 'month';
+  $('h-mode-month').setAttribute('aria-selected', String(isMonth));
+  $('h-mode-year').setAttribute('aria-selected', String(!isMonth));
+  $('h-month').hidden = !isMonth;
+  $('h-year').hidden = isMonth;
+  $('h-title').textContent = sum.title;
+  const ym = (y, m) => y * 12 + m;
+  $('h-prev').disabled = isMonth ? ym(hist.y, hist.m) <= ym(first.getFullYear(), first.getMonth()) : hist.y <= first.getFullYear();
+  $('h-next').disabled = isMonth ? ym(hist.y, hist.m) >= ym(now.getFullYear(), now.getMonth()) : hist.y >= now.getFullYear();
+
+  const st = sum.st;
+  const sub = [];
+  if (sum.current) sub.push(isMonth ? `So far: day ${sum.dayNo} of ${sum.n}` : 'So far this year');
+  sub.push(st.days === 1 ? 'PC used on 1 day' : `PC used on ${st.days} days`);
+  if (sum.cmp) sub.push(sum.cmp);
+  $('h-sub').textContent = sub.join(' · ');
+
+  // Tiles
+  $('h-t1-label').textContent = sum.current ? 'Used so far' : 'Used';
+  $('h-t1').innerHTML = fmtKWh(st.wall) + '<small>kWh</small>';
+  $('h-t1-note').textContent = st.days ? '≈ ' + fmtKWh(st.wall / st.days) + ' kWh on a day it was used' : 'nothing logged';
+  $('h-t2').innerHTML = fmtHrs(st.on) + '<small>h</small>';
+  $('h-t2-note').textContent = st.days ? '≈ ' + fmtDur(st.on / st.days) + ' a day it was used' : '';
+  $('h-t3').innerHTML = fmtHrs(st.idle) + '<small>h</small>';
+  $('h-t3-note').textContent = st.on > 0 ? Math.round(st.idle / st.on * 100) + '% of the time it was on' : '';
+  if (isMonth) {
+    $('h-t4-label').textContent = 'Busiest day';
+    $('h-t4').innerHTML = st.best ? fmtKWh(st.best[4]) + '<small>kWh</small>' : '&ndash;';
+    $('h-t4-note').textContent = st.best ? (d => DAYS[d.getDay()] + ' ' + fmtDay(d))(parseKey(st.best[0])) : '';
+    renderCalendar(sum);
+    renderDayDetail();
+    renderHistDays(sum);
+  } else {
+    $('h-t4-label').textContent = 'Busiest month';
+    $('h-t4').innerHTML = sum.bestM >= 0 ? fmtKWh(sum.months[sum.bestM].wall) + '<small>kWh</small>' : '&ndash;';
+    $('h-t4-note').textContent = sum.bestM >= 0 ? MONTHS_LONG[sum.bestM] : '';
+    renderHistMonths(sum);
+    renderMinis(sum);
+  }
+}
+
+function renderCalendar(sum) {
+  const { y, m } = hist;
+  const days = dayMap();
+  const todayKey = dateKey(new Date());
+  let s = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div class="dow">${d}</div>`).join('');
+  for (let i = 0; i < mondayOffset(y, m); i++) s += '<div></div>';
+  for (let day = 1; day <= sum.n; day++) {
+    const key = dateKey(new Date(y, m, day));
+    const r = days.get(key);
+    const v = r ? r[4] : 0;
+    const future = key > todayKey;
+    const cls = 'd l' + heatLevel(v, sum.max) + (key === todayKey ? ' today' : '') + (key === hist.sel ? ' sel' : '');
+    const label = fmtDay(new Date(y, m, day)) + (future ? '' : r ? ': ' + fmtKWh(v) + ' kWh, on for ' + fmtDur(r[1]) : ': not logged');
+    s += `<button type="button" class="${cls}" data-key="${key}" title="${esc(label)}" aria-label="${esc(label)}"${future ? ' disabled' : ''}>` +
+      `<span class="n">${day}</span><span class="v">${r && v > 0 ? fmtKWh(v) : ''}</span></button>`;
+  }
+  const el = $('h-cal');
+  el.innerHTML = s;
+  el.querySelectorAll('button[data-key]').forEach(b => b.addEventListener('click', () => {
+    hist.sel = b.dataset.key;
+    renderHistory();
+  }));
+}
+
+// The picked day: its totals, and for today the hour-by-hour chart.
+function renderDayDetail() {
+  const el = $('h-day');
+  const key = hist.sel;
+  if (!key || key.slice(0, 7) !== monthStart(hist.y, hist.m).slice(0, 7)) {
+    el.innerHTML = '<h2>Pick a day</h2><div class="sub">Click a day on the calendar to see how much the PC used.</div>';
+    return;
+  }
+  const d = parseKey(key);
+  const r = dayMap().get(key);
+  const isToday = key === dateKey(new Date());
+  let s = `<h2>${WEEKDAYS[d.getDay()]} ${d.getDate()} ${MONTHS_LONG[d.getMonth()]}</h2>` +
+    `<div class="sub">${isToday ? 'Today · updating live' : d.getFullYear()}</div>`;
+  if (!r) {
+    el.innerHTML = s + '<div class="empty">Nothing logged this day: the PC was off or the logger wasn’t running.</div>';
+    return;
+  }
+  const [, on, , , wall, idle = 0] = r;
+  const monthWall = rangeStats(monthStart(hist.y, hist.m), monthStart(hist.y, hist.m + 1)).wall;
+  s += `<div class="day-big">${fmtKWh(wall)}<small>kWh</small></div>` +
+    `<div class="tile-note">${monthWall > 0 ? Math.round(wall / monthWall * 100) : 0}% of ${MONTHS_LONG[d.getMonth()]}’s use</div>` +
+    '<div class="day-stats">' +
+      `<div><span class="tile-label">PC on</span><b>${fmtDur(on)}</b></div>` +
+      `<div><span class="tile-label">Idle</span><b>${fmtDur(idle)}</b></div>` +
+      `<div><span class="tile-label">At the PC</span><b>${fmtDur(Math.max(0, on - idle))}</b></div>` +
+      `<div><span class="tile-label">Average draw</span><b>${on > 0 ? Math.round(wall * 1000 / on) : 0} W</b></div>` +
+    '</div>';
+  if (isToday) s += '<h3 class="mini-h">Today, hour by hour</h3><div class="chart" id="h-today-chart"><svg></svg><div class="tooltip"></div></div>';
+  el.innerHTML = s;
+  if (!isToday) return;
+  const kwh = new Array(24).fill(0);
+  for (const [date, hour, w] of data.hours || []) if (date === key) kwh[hour] += w;
+  drawBars($('h-today-chart'), kwh.map((v, h) => ({
+    v, label: h % 6 === 0 ? pad(h) + ':00' : '',
+    tip: `<div class="t-head">${pad(h)}:00 – ${pad((h + 1) % 24)}:00</div><div class="t-row"><i class="key" style="background:var(--s-wall)"></i>Wall<b>${fmtKWh(v)} kWh</b></div>`,
+  })), { height: 150, min: 0.05, empty: 'No readings yet today' });
+}
+
+function dayTip(d, r) {
+  let html = `<div class="t-head">${DAYS[d.getDay()]} ${fmtDay(d)}</div>`;
+  if (!r) return html + '<div>Not logged</div>';
+  return html + `<div class="t-row"><i class="key" style="background:var(--s-wall)"></i>Wall<b>${fmtKWh(r[4])} kWh</b></div>` +
+    `<div class="t-row">On for<b>${fmtDur(r[1])}</b></div><div class="t-row">Idle<b>${fmtDur(r[5] || 0)}</b></div>`;
+}
+
+function renderHistDays(sum) {
+  const { y, m } = hist;
+  const days = dayMap();
+  const items = [];
+  let selected = -1;
+  for (let day = 1; day <= sum.n; day++) {
+    const d = new Date(y, m, day), key = dateKey(d), r = days.get(key);
+    if (key === hist.sel) selected = day - 1;
+    items.push({ v: r ? r[4] : 0, label: day === 1 || day % 5 === 0 ? String(day) : '', tip: dayTip(d, r), key });
+  }
+  drawBars($('h-days-chart'), items, {
+    selected, empty: 'Nothing logged this month',
+    onPick: i => { hist.sel = items[i].key; renderHistory(); },
+  });
+}
+
+function renderHistMonths(sum) {
+  const items = sum.months.map((s, m) => ({
+    v: s.wall, label: MONTHS[m],
+    tip: `<div class="t-head">${MONTHS_LONG[m]} ${hist.y}</div><div class="t-row"><i class="key" style="background:var(--s-wall)"></i>Wall<b>${fmtKWh(s.wall)} kWh</b></div>` +
+      `<div class="t-row">On for<b>${fmtHrs(s.on)} h</b></div><div class="t-row">Idle<b>${fmtHrs(s.idle)} h</b></div><div class="t-row">Days used<b>${s.days}</b></div>`,
+  }));
+  drawBars($('h-months-chart'), items, { maxBar: 48, empty: 'Nothing logged this year', onPick: histOpenMonth });
+}
+
+function renderMinis(sum) {
+  const y = hist.y, days = dayMap(), todayKey = dateKey(new Date());
+  let s = '';
+  for (let m = 0; m < 12; m++) {
+    let cells = '<i class="p"></i>'.repeat(mondayOffset(y, m));
+    for (let day = 1; day <= daysIn(y, m); day++) {
+      const key = dateKey(new Date(y, m, day)), r = days.get(key);
+      cells += key > todayKey ? '<i class="f"></i>' : `<i class="l${heatLevel(r ? r[4] : 0, sum.max)}"></i>`;
+    }
+    const t = sum.months[m];
+    s += `<button type="button" class="mini" data-m="${m}" aria-label="${MONTHS_LONG[m]}: ${fmtKWh(t.wall)} kWh">` +
+      `<div class="mh"><b>${MONTHS_LONG[m]}</b><span>${t.wall > 0 ? fmtKWh(t.wall) + ' kWh' : ''}</span></div><div class="mg">${cells}</div></button>`;
+  }
+  const el = $('h-minis');
+  el.innerHTML = s;
+  el.querySelectorAll('button[data-m]').forEach(b => b.addEventListener('click', () => histOpenMonth(+b.dataset.m)));
+}
+
+// Bar chart for History. items: [{ v, label ('' = none), tip (html) }].
+// opts: height, min (smallest axis max), maxBar (widest bar), selected (index to highlight),
+// empty (text when every bar is 0), onPick(i) to make bars clickable.
+function drawBars(box, items, opts = {}) {
+  const svg = box.querySelector('svg');
+  const tip = box.querySelector('.tooltip');
+  const W = box.clientWidth, H = opts.height || 200;
+  const m = { l: 40, r: 8, t: 10, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const ax = niceAxis(Math.max(opts.min || 0.5, ...items.map(it => it.v)));
+  const Y = v => m.t + ih - v / ax.max * ih;
+  const band = iw / items.length;
+  const bw = Math.max(2, Math.min(opts.maxBar || 24, band - 2));
+  const sel = opts.selected >= 0 ? opts.selected : -1;
+  let s = '';
+  for (let v = 0; v <= ax.max + 1e-9; v += ax.step) {
+    const yy = Y(v);
+    s += `<line x1="${m.l}" x2="${m.l + iw}" y1="${yy}" y2="${yy}" stroke="${v === 0 ? 'var(--axis)' : 'var(--grid)'}" stroke-width="1"/>`;
+    s += `<text x="${m.l - 8}" y="${yy + 4}" text-anchor="end">${+v.toFixed(3)}</text>`;
+  }
+  items.forEach((it, i) => {
+    const cx = m.l + band * i + band / 2;
+    if (it.label) s += `<text x="${cx}" y="${H - 6}" text-anchor="middle">${it.label}</text>`;
+    if (!(it.v > 0)) return;
+    const top = Y(it.v), x = cx - bw / 2, bh = m.t + ih - top;
+    const rr = Math.min(4, bh, bw / 2);
+    // A picked bar stands out by fading the others.
+    const fade = sel >= 0 && i !== sel ? ' fill-opacity="0.4"' : '';
+    s += `<path d="M${x},${top + bh} V${top + rr} Q${x},${top} ${x + rr},${top} H${x + bw - rr} Q${x + bw},${top} ${x + bw},${top + rr} V${top + bh} Z" fill="var(--s-wall)"${fade}/>`;
+  });
+  if (opts.empty && !items.some(it => it.v > 0)) s += `<text x="${m.l + iw / 2}" y="${m.t + ih / 2}" text-anchor="middle">${opts.empty}</text>`;
+  const cursor = opts.onPick ? ' style="cursor:pointer"' : '';
+  items.forEach((it, i) => { s += `<rect data-i="${i}" x="${m.l + band * i}" y="${m.t}" width="${band}" height="${ih}" fill="transparent"${cursor}/>`; });
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('height', H);
+  svg.innerHTML = s;
+  svg.querySelectorAll('rect[data-i]').forEach(el => {
+    const i = +el.dataset.i;
+    el.addEventListener('mouseenter', () => {
+      tip.innerHTML = items[i].tip;
+      tip.style.display = 'block';
+      const cx = m.l + band * i + band / 2;
+      tip.style.left = (cx + 14 + tip.offsetWidth > W ? cx - 14 - tip.offsetWidth : cx + 14) + 'px';
+      tip.style.top = m.t + 'px';
+    });
+    el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+    if (opts.onPick) el.addEventListener('click', () => opts.onPick(i));
+  });
+}
+
+// ---------- story image (1080 x 1920, Instagram story size) ----------
+// Drawn on a canvas in the browser, always dark: it's for posting, not for the page's theme.
+// Instagram covers roughly the top and bottom 250 px with its own bars, so the important
+// parts sit between those.
+const SW = 1080, SH = 1920, SX = 90, SIW = SW - 2 * SX;
+const SC = {
+  text: '#f3f4f6', sub: '#a3acba', muted: '#5f6877', card: 'rgba(255,255,255,0.06)', accent: '#5b9bff',
+  heat: ['#1c212b', '#1c3a68', '#2457a4', '#2f74dc', '#5b9bff'], future: 'rgba(255,255,255,0.10)',
+};
+const sFont = (weight, px) => `${weight} ${px}px "Segoe UI", system-ui, sans-serif`;
+function sText(g, str, x, y, font, color, align = 'left', spacing = 0) {
+  g.font = font; g.fillStyle = color; g.textAlign = align;
+  g.letterSpacing = spacing + 'px';
+  g.fillText(str, x, y);
+  g.letterSpacing = '0px';
+}
+function sBox(g, x, y, w, h, r, fill, stroke) {
+  g.beginPath();
+  g.roundRect(x, y, w, h, r);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = 2; g.stroke(); }
+}
+// A number in a big font followed by its unit in a smaller one.
+function sValue(g, value, unit, x, y, px, unitPx) {
+  sText(g, value, x, y, sFont(700, px), SC.text);
+  const w = g.measureText(value).width;
+  sText(g, unit, x + w + unitPx * 0.3, y, sFont(600, unitPx), SC.sub);
+}
+
+function drawStory() {
+  const sum = histSummary();
+  const st = sum.st;
+  const isMonth = hist.mode === 'month';
+  const canvas = document.createElement('canvas');
+  canvas.width = SW; canvas.height = SH;
+  const g = canvas.getContext('2d');
+  g.textBaseline = 'alphabetic';
+
+  const bg = g.createLinearGradient(0, 0, 0, SH);
+  bg.addColorStop(0, '#0a0c11'); bg.addColorStop(1, '#0e1a30');
+  g.fillStyle = bg; g.fillRect(0, 0, SW, SH);
+  const glow = g.createRadialGradient(SW * 0.85, 240, 0, SW * 0.85, 240, 720);
+  glow.addColorStop(0, 'rgba(91,155,255,0.28)'); glow.addColorStop(1, 'rgba(91,155,255,0)');
+  g.fillStyle = glow; g.fillRect(0, 0, SW, SH);
+
+  // Heading and the big number
+  sText(g, 'MY PC’S ENERGY USE', SX, 260, sFont(700, 30), SC.accent, 'left', 6);
+  sText(g, sum.title, SX, 350, sFont(700, 80), SC.text);
+  sValue(g, fmtKWh(st.wall), 'kWh', SX, 570, 220, 64);
+  const note = sum.current ? (isMonth ? `so far · day ${sum.dayNo} of ${sum.n}` : 'so far this year') : sum.cmp || `used on ${st.days} days`;
+  sText(g, note, SX, 640, sFont(500, 36), SC.sub);
+
+  // Three stat cards
+  const stats = [
+    [fmtHrs(st.on), 'h', 'PC on'],
+    [fmtHrs(st.idle), 'h', 'idle'],
+    [st.days ? fmtKWh(st.wall / st.days) : '0', 'kWh', 'a day used'],
+  ];
+  const cw = (SIW - 2 * 24) / 3;
+  stats.forEach(([v, unit, label], i) => {
+    const x = SX + i * (cw + 24);
+    sBox(g, x, 700, cw, 170, 28, SC.card);
+    sValue(g, v, unit, x + 30, 790, 54, 30);
+    sText(g, label, x + 30, 838, sFont(500, 30), SC.sub);
+  });
+
+  let bottom;
+  if (isMonth) {
+    // Calendar heat-map
+    const { y, m } = hist;
+    const days = dayMap(), todayKey = dateKey(new Date());
+    const gap = 14, cellW = (SIW - 6 * gap) / 7, cellH = 88, top = 975;
+    'MTWTFSS'.split('').forEach((c, i) => sText(g, c, SX + i * (cellW + gap) + cellW / 2, 950, sFont(600, 28), SC.muted, 'center'));
+    const off = mondayOffset(y, m);
+    for (let day = 1; day <= sum.n; day++) {
+      const col = (off + day - 1) % 7, row = Math.floor((off + day - 1) / 7);
+      const x = SX + col * (cellW + gap), yy = top + row * (cellH + gap);
+      const key = dateKey(new Date(y, m, day)), r = days.get(key);
+      if (key > todayKey) {
+        sBox(g, x + 1, yy + 1, cellW - 2, cellH - 2, 16, null, SC.future);
+        sText(g, String(day), x + 16, yy + 38, sFont(600, 26), SC.muted);
+        continue;
+      }
+      const lvl = heatLevel(r ? r[4] : 0, sum.max);
+      sBox(g, x, yy, cellW, cellH, 16, SC.heat[lvl]);
+      const ink = lvl === 4 ? '#0a0c11' : lvl >= 2 ? 'rgba(255,255,255,0.92)' : lvl === 1 ? SC.sub : SC.muted;
+      sText(g, String(day), x + 16, yy + 38, sFont(600, 26), ink);
+    }
+    bottom = top + Math.ceil((off + sum.n) / 7) * (cellH + gap) - gap;
+    if (st.best) {
+      const d = parseKey(st.best[0]);
+      sText(g, 'Busiest day', SX, bottom + 80, sFont(500, 30), SC.sub);
+      sText(g, `${WEEKDAYS[d.getDay()]} ${fmtDay(d)} · ${fmtKWh(st.best[4])} kWh`, SX, bottom + 130, sFont(700, 40), SC.text);
+    }
+  } else {
+    // Twelve small month heat-maps, 4 across
+    const y = hist.y, days = dayMap(), todayKey = dateKey(new Date());
+    const colGap = 28, colW = (SIW - 3 * colGap) / 4, cg = 4, cell = (colW - 6 * cg) / 7, top = 945;
+    const blockH = 18 + 6 * cell + 5 * cg, rowStep = blockH + 48;
+    for (let m = 0; m < 12; m++) {
+      const bx = SX + (m % 4) * (colW + colGap), by = top + Math.floor(m / 4) * rowStep;
+      sText(g, MONTHS[m], bx, by, sFont(700, 28), SC.text);
+      if (sum.months[m].wall > 0) sText(g, fmtKWh(sum.months[m].wall), bx + colW, by, sFont(500, 24), SC.sub, 'right');
+      const off = mondayOffset(y, m);
+      for (let day = 1; day <= daysIn(y, m); day++) {
+        const col = (off + day - 1) % 7, row = Math.floor((off + day - 1) / 7);
+        const x = bx + col * (cell + cg), yy = by + 18 + row * (cell + cg);
+        const key = dateKey(new Date(y, m, day)), r = days.get(key);
+        if (key > todayKey) sBox(g, x + 1, yy + 1, cell - 2, cell - 2, 5, null, SC.future);
+        else sBox(g, x, yy, cell, cell, 5, SC.heat[heatLevel(r ? r[4] : 0, sum.max)]);
+      }
+    }
+    bottom = top + 2 * rowStep + blockH;
+    if (sum.bestM >= 0) {
+      sText(g, 'Busiest month', SX, bottom + 75, sFont(500, 30), SC.sub);
+      sText(g, `${MONTHS_LONG[sum.bestM]} · ${fmtKWh(sum.months[sum.bestM].wall)} kWh`, SX, bottom + 125, sFont(700, 40), SC.text);
+    }
+  }
+  sText(g, 'Estimated by a power logger running on my PC', SX, Math.max(bottom + 210, 1780), sFont(500, 26), SC.muted);
+  return canvas;
+}
+
+let storyBlob = null, storyUrl = null;
+function storyName() { return 'pc-power-' + (hist.mode === 'month' ? monthStart(hist.y, hist.m).slice(0, 7) : hist.y) + '.png'; }
+
+function openStory() {
+  if (!data) return;
+  drawStory().toBlob(blob => {
+    if (!blob) return;
+    storyBlob = blob;
+    if (storyUrl) URL.revokeObjectURL(storyUrl);
+    storyUrl = URL.createObjectURL(blob);
+    $('story-img').src = storyUrl;
+    // The system share sheet (e.g. to Phone Link or WhatsApp) where the browser offers it.
+    const file = new File([blob], storyName(), { type: 'image/png' });
+    $('story-native').hidden = !(navigator.canShare && navigator.canShare({ files: [file] }));
+    $('story').showModal();
+  }, 'image/png');
+}
+
+function saveStory() {
+  if (!storyUrl) return;
+  const a = document.createElement('a');
+  a.href = storyUrl;
+  a.download = storyName();
+  a.click();
+}
+
+async function shareStory() {
+  if (!storyBlob) return;
+  try {
+    await navigator.share({ files: [new File([storyBlob], storyName(), { type: 'image/png' })], title: 'My PC’s energy use' });
+  } catch (e) { /* closed the share sheet */ }
+}
+
 // ---------- settings dialog ----------
 let draftPrices = [];
 
@@ -967,6 +1576,30 @@ async function poll() {
   await refresh();
   setTimeout(poll, (data ? data.config.sampleSeconds : 5) * 1000);
 }
+
+// ---------- Live / History switch ----------
+// The URL remembers the view (#history), so it can be bookmarked and survives a reload.
+const hashView = () => window.location && window.location.hash === '#history' ? 'history' : 'live';
+function setView(v) {
+  view = v;
+  $('view-live').hidden = v !== 'live';
+  $('view-history').hidden = v !== 'history';
+  $('tab-live').setAttribute('aria-selected', String(v === 'live'));
+  $('tab-history').setAttribute('aria-selected', String(v === 'history'));
+  if (data) render();
+}
+$('tab-live').addEventListener('click', () => { window.location.hash = 'live'; });
+$('tab-history').addEventListener('click', () => { window.location.hash = 'history'; });
+window.addEventListener('hashchange', () => setView(hashView()));
+$('h-prev').addEventListener('click', () => histMove(-1));
+$('h-next').addEventListener('click', () => histMove(1));
+$('h-mode-month').addEventListener('click', () => histSetMode('month'));
+$('h-mode-year').addEventListener('click', () => histSetMode('year'));
+$('h-share').addEventListener('click', openStory);
+$('story-save').addEventListener('click', saveStory);
+$('story-native').addEventListener('click', shareStory);
+$('story-close').addEventListener('click', () => $('story').close());
+setView(hashView());
 
 setInterval(updateStatus, 1000);
 window.addEventListener('resize', () => { if (data) render(); });
