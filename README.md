@@ -7,11 +7,14 @@ with a live dashboard in your browser at **http://localhost:47800/**.
 
 - Runs quietly in the background from logon, with no admin rights and nothing to install
   beyond what ships with Windows.
+- A sidebar dashboard with five pages: **Overview**, **Bill & budget**, **Games**, **History**
+  and **Settings**, in four colour themes (or automatic light/dark).
 - Shows live watts, a 30-minute chart, per-day and hour-of-day totals.
 - A **History** view with a calendar of every day, month and year totals, and a button that
   turns a month or year into an Instagram-story image.
-- A **Games** view: how many hours each game in your games folder has been running, its
-  sessions, and the electricity it cost. Records stay after you delete a game.
+- A **Games** page: games are found automatically from Steam, Epic, GOG, Xbox, Ubisoft and EA,
+  plus any folders you add. It shows the hours each game has been running, its sessions and the
+  electricity it used. Records stay after you delete a game.
 - Set your electricity price and the dashboard shows your **bill building up live** for your
   real billing period (monthly or every 2 months), with a projection for the whole period.
 - Helps you **save money**: shows what the PC costs while nobody's using it, and sends a
@@ -33,9 +36,10 @@ with a live dashboard in your browser at **http://localhost:47800/**.
 - **No admin rights or drivers.** It reads Windows' own performance counters, the time since
   your last keyboard/mouse input, and the NVIDIA driver's `nvidia-smi` tool. Nothing is
   installed at system level.
-- **Game tracking only looks at your games.** If you set a games folder, the logger checks the
-  names of running programs against the programs in that folder. It records nothing about any
-  other program.
+- **Game tracking only looks at your games.** The logger reads the game lists the launchers keep
+  on this PC (files and registry entries) and your games folders, then checks the names of
+  running programs against the programs of those games. It records nothing about any other
+  program.
 - **Only this PC can open the dashboard.** The logger refuses every request that doesn't come
   from this PC, and Windows Firewall blocks incoming connections to its port as well.
 - **Notifications are local too.** Budget alerts are ordinary Windows notifications, shown by
@@ -55,10 +59,10 @@ internet addresses anywhere in the code.
 ```powershell
 git clone https://github.com/kedarlin/pc-power-usage.git
 cd pc-power-usage
-powershell -ExecutionPolicy Bypass -File .\install.ps1
+.\start.cmd
 ```
 
-`install.ps1`:
+(or double-click `start.cmd` in File Explorer). It runs `install.ps1`, which:
 
 1. creates `config.json` from `config.example.json` if you don't have one yet,
 2. adds a shortcut to your Startup folder (`shell:startup`) so the logger starts at every logon,
@@ -66,10 +70,14 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 Then:
 
-- click **Settings** on the dashboard to enter your electricity price, bill period, budget
-  and monitor (see [Your electricity bill](#your-electricity-bill)),
+- open **Settings** on the dashboard to pick a colour theme, enter your electricity price, bill
+  period, budget and monitor (see [Your electricity bill](#your-electricity-bill)), and choose
+  which game launchers and folders to track (see [Games](#games-play-time-per-game)). Everything
+  there is saved at once and shows up in every open dashboard tab, no restart needed,
 - edit `config.json` for your hardware (see [Settings](#settings) and
   [Tuning it for your PC](#tuning-it-for-your-pc)). Changes are picked up within about 30 seconds.
+
+Running `start.cmd` again is harmless: a second copy of the logger exits straight away.
 
 To stop it and remove it from logon (your recorded data is kept):
 
@@ -81,7 +89,8 @@ The logger only runs while you're logged in.
 
 ## Your electricity bill
 
-Click **Settings** on the dashboard. Everything here is optional.
+Open **Settings** in the sidebar. Everything here is optional. The **Bill & budget** page shows the
+result.
 
 - **Price per kWh** (one "unit" on an electricity bill). If your tariff has slabs, use the
   rate of the **highest slab** your home reaches. The PC's units come on top of everything
@@ -143,8 +152,8 @@ can see whether it's evening gaming, overnight downloads or the PC left on at wo
 
 ## History: calendar, month and year
 
-Click **History** at the top of the dashboard (or open **http://localhost:47800/#history**).
-The live page is still there under **Live**.
+Click **History** in the sidebar (or open **http://localhost:47800/#history**). The live page is
+**Overview**.
 
 - **Month:** a calendar where each day shows its kWh and gets darker on heavier days, with
   totals for the month: energy used, hours on, hours idle and the busiest day. Click a day
@@ -158,7 +167,7 @@ The live page is still there under **Live**.
   offers it, **Share&hellip;** opens the Windows share sheet instead.
 
 History shows energy and time only, not money, since prices and bill periods change over
-time; the **Electricity bill** card on the Live page has the costs. A month or year still in
+time; the **Bill & budget** page has the costs. A month or year still in
 progress says "so far", and comparisons with the previous month or year are shown only once
 it's finished.
 
@@ -167,25 +176,41 @@ one row per day forever (about 25 KB a year), so every past day stays available.
 
 ## Games: play time per game
 
-Tell the logger where your games are installed, and it records how long each one runs. Add
-the folder to `config.json` (it's reloaded within 30 s); environment variables work:
+The logger records how long each game runs and how much electricity the PC used meanwhile. Open
+**Games** in the sidebar (or **http://localhost:47800/#games**). Games are found in two ways, and
+both are set up in **Settings > Game tracking** (changes apply at once):
+
+- **Launchers**, found automatically from what each launcher keeps on this PC: **Steam**
+  (all its library folders), **Epic Games**, **GOG Galaxy**, **Xbox app**, **Ubisoft Connect**
+  and **EA app**. Each has a switch; all are on by default, and one that isn't installed simply
+  finds nothing.
+- **Folders** you add, for games that aren't from a launcher (repacks, emulators, anything
+  copied by hand). Each subfolder is one game, named after the folder: `D:\Games\Elden Ring`
+  is "Elden Ring". Environment variables like `%USERPROFILE%` work.
+
+If something that isn't a game shows up (a launcher's tools, say), press **Don't track** on it
+in Settings; **Track again** brings it back. Its record is kept either way.
+
+On the page:
+
+- **Games table:** total time, sessions, last played, the electricity used while each game ran,
+  its cost and average power draw. Click a game to list its sessions.
+- **Electricity by game:** bars comparing what each game used, so you can see which one costs most.
+- **Sessions:** each time you played: day, start and end time, length and cost.
+- **Tiles:** what's running now, time played this month compared with the same days last month,
+  and the total.
+
+You can also set these in `config.json` (reloaded within 30 s):
 
 ```json
-"GamesFolders": ["%USERPROFILE%\\Saved Games", "D:\\Games"]
+"GameLaunchers": ["steam", "epic", "gog", "xbox", "ubisoft", "ea"],
+"GamesFolders": ["%USERPROFILE%\\Saved Games", "D:\\Games"],
+"GamesIgnored": ["Some Tool"]
 ```
-
-Each subfolder is one game, named after the folder: `D:\Games\Elden Ring` is "Elden Ring".
-Then click **Games** at the top of the dashboard (or open **http://localhost:47800/#games**):
-
-- **Your games:** total time, sessions, last played, and the electricity the PC used while
-  each game ran, with its cost. Click a game to list its sessions.
-- **Sessions:** each time you played: day, start and end time, length and cost.
-- **Tiles:** what's running now, time played this month and in total, and how much of the
-  PC's electricity went to games.
 
 How it decides what counts:
 
-- A game is **running** while any program (`.exe`) inside its folder is running, minimized
+- A game is **running** while any program (`.exe`) inside its install folder is running, minimized
   too. Installers, uninstallers and crash reporters that ship with games (`unins000.exe`,
   `dxwebsetup.exe`, `crs-handler.exe`, anything in `_Redist`) don't count. Folders without
   programs, like save backups, aren't games.
@@ -197,7 +222,7 @@ How it decides what counts:
   on start) are left out.
 - When **two games run at once**, each gets the time and they share the electricity, so games
   never add up to more than the PC used. A session counts on the day it started.
-- **New games** are picked up within 30 s of their folder appearing. **Deleted games** keep
+- **New games** are picked up within 30 s of installing (a full rescan also runs every 30 minutes). **Deleted games** keep
   their record and show as *Uninstalled*. Install one again under the same folder name and it
   carries on from its old total.
 
@@ -225,11 +250,14 @@ falls back to its default.
 | `BillCycleMonths` | `1` | `1` for monthly bills, `2` for bills every two months |
 | `Budget` | `0` | budget per bill period for notifications; `0` = off |
 | `Co2KgPerKWh` | `0` | grid emission factor; `0` hides CO₂ |
-| `GamesFolders` | `[]` | folders your games are installed in, one subfolder per game; `[]` = no game tracking. See [Games](#games-play-time-per-game) |
+| `Theme` | `"auto"` | `auto` (light by day, dark when Windows is dark), `sand`, `sage` or `midnight` |
+| `GameLaunchers` | all six | launchers to read games from: `steam`, `epic`, `gog`, `xbox`, `ubisoft`, `ea`; `[]` = none |
+| `GamesFolders` | `[]` | extra folders your games are installed in, one subfolder per game. See [Games](#games-play-time-per-game) |
+| `GamesIgnored` | `[]` | game names that are not tracked |
 
 See [Tuning it for your PC](#tuning-it-for-your-pc) for how to find the right hardware values.
 Everything from `MonitorWatts` down (except `SampleSeconds` and `Port`) can also be set from
-the dashboard's **Settings** button.
+the dashboard's **Settings** page.
 
 ## Tuning it for your PC
 
@@ -366,11 +394,31 @@ last 30 seconds are lost. Older `daily.csv` files with only the first five colum
 | `logger.ps1` | the background logger **and** the dashboard web server, in one process |
 | `core.ps1` | the calculations shared by the logger and the tests: prices, bill periods, CSV files, budget alerts |
 | `games.ps1` | game tracking, shared by the logger and the tests: finding games, spotting running ones, sessions |
-| `dashboard.html` | the dashboard page; polls `/api/live` for data (and `/api/games` on the Games view) |
+| `web\` | the dashboard (see below) |
+| `start.cmd` | the one command that starts everything (runs `install.ps1`) |
 | `install.ps1` / `uninstall.ps1` | add/remove the Startup shortcut and start/stop the logger |
 | `config.example.json` | settings template (copied to `config.json` on install) |
-| `tests\` | tests for `core.ps1` and `games.ps1` (PowerShell) and the dashboard (Node) |
+| `tests\` | tests for `core.ps1` and `games.ps1` (PowerShell) and the dashboard's logic (Node) |
 | `.github\workflows\tests.yml` | runs the tests on GitHub for every push and pull request |
+
+### The dashboard (`web\`)
+
+A small [Preact](https://preactjs.com) app with no build step: the browser loads the files as they
+are. Preact and its `htm` template helper are a single vendored file (`web\vendor\preact-htm.js`),
+so nothing is fetched from the internet.
+
+| File | What it is |
+|---|---|
+| `index.html`, `style.css` | the page shell and all styling, including the four themes |
+| `app.js` | the sidebar, page routing (`#overview`, `#bill`, `#games`, `#history`, `#settings`) and the refresh loop |
+| `overview.js`, `bill.js`, `games.js`, `history.js`, `settings.js` | one file per page |
+| `ui.js` | shared pieces: cards, rows, charts, tooltips and saving settings |
+| `lib.js` | all the logic with no screen code (prices, bill periods, totals, history, per-game totals); this is what the Node tests run |
+
+**Changes show up everywhere at once.** Settings are saved to the logger, which applies them
+immediately (a changed folder or launcher triggers a rescan). Other open tabs are told through a
+`BroadcastChannel`, and every tab also refreshes every 5 seconds and when it regains focus, so the
+page, `config.json` and the logger never disagree.
 
 ### How `logger.ps1` works
 
@@ -387,8 +435,10 @@ last 30 seconds are lost. Older `daily.csv` files with only the first five colum
 - **Budget alerts:** every save, the logger works out the bill so far and the projection
   (`Get-PeriodStatus` in `core.ps1`, the same rules as the dashboard) and shows a Windows
   toast notification through the WinRT notification API.
-- **Games:** at startup and whenever the games folders change, `Get-GameCatalog` lists each
-  game's programs. A cheap fingerprint of the folders (each game folder's name and last change)
+- **Games:** at startup and whenever the game settings change, `Get-GameCatalog` lists each
+  game's programs, taking games from the launchers' own lists (Steam's library files, Epic's
+  manifests, registry entries for GOG, Ubisoft and EA, the Xbox app's game folders) and from your
+  folders. A cheap fingerprint of the folders (each game folder's name and last change)
   is checked every 30 s, with a full rescan every 30 minutes. Every sample, the running
   processes are listed (a few ms), and only those named like a game's program are looked at
   further. Their path comes from `QueryFullProcessImageName` with limited query access,
@@ -396,10 +446,11 @@ last 30 seconds are lost. Older `daily.csv` files with only the first five colum
   `Process.Path` fails.
 - **Dashboard server:** `System.Net.HttpListener` on `http://localhost:<Port>/`. Windows
   listens on every network adapter, so the logger checks each request and refuses any that
-  doesn't come from this PC (`Request.IsLocal`). Routes: `/` (the page), `/api/live` (JSON:
+  doesn't come from this PC (`Request.IsLocal`). It serves the files in `web\` (only a fixed list of file types, never anything outside that
+  folder) and these routes: `/api/live` (JSON:
   current reading, config, last 30 min of samples, daily totals, the last 70 days of hourly
-  totals), `/api/games` (folders, installed games, what's running, all sessions) and
-  `POST /api/settings` (saves the dashboard's settings to `config.json`).
+  totals), `/api/games` (launchers, folders, installed games, what's running, all sessions) and
+  `POST /api/settings` (saves the dashboard's settings to `config.json`; only the fields sent change).
 - **Why the settings endpoint is picky:** "this PC only" doesn't stop *other websites* open
   in your browser from sending requests to `localhost`. So `/api/settings` only accepts a JSON
   body (another site can't send that without the server's permission, which it never gives)
@@ -425,12 +476,11 @@ Ctrl+C to stop, then run `install.ps1` again to go back to background mode.
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tests\core.tests.ps1    # prices, bill periods, CSV, budget
 powershell -ExecutionPolicy Bypass -File .\tests\games.tests.ps1   # finding games, running games, sessions
-node tests\dashboard.test.mjs                                       # the dashboard's JavaScript (Node 20+)
+node tests\web.test.mjs                                             # the dashboard's logic, web\lib.js (Node 20+)
 ```
 
-None of them needs anything installed beyond Windows PowerShell and Node. The dashboard tests run
-the page's own script against a tiny fake DOM and sample data, so no browser or running
-logger is needed. GitHub runs all three on every push and pull request, plus a check that every
+None of them needs anything installed beyond Windows PowerShell and Node. The dashboard tests import
+`web\lib.js` directly, which has no screen code, so no browser or running logger is needed. GitHub runs all three on every push and pull request, plus a check that every
 `.ps1` file parses and is plain ASCII.
 
 Things to keep in mind:
@@ -445,10 +495,10 @@ Things to keep in mind:
   `[NullString]::Value` when you need a real null. This once broke saving entirely; see
   `Write-FileSafely`.
 - **Bill-period and price rules exist twice**, in `core.ps1` (for budget alerts) and in
-  `dashboard.html` (for display). Change both together; the tests cover the same cases on
+  `web\lib.js` (for display). Change both together; the tests cover the same cases on
   each side.
-- The dashboard has no build step and no external libraries: edit `dashboard.html` and
-  reload the page.
+- The dashboard has no build step and loads nothing from the internet: edit a file in `web\`
+  and reload the page (the logger sends files with `no-cache`).
 
 ### Ideas for contributions
 

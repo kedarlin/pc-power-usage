@@ -176,15 +176,96 @@ try {
 
 # ---- dashboard JSON -------------------------------------------------------------------------
 
-$cat = @{ Games = @{ 'Racer' = @('C:\G\Racer'); 'New' = @('C:\G\New') }; Exes = @{}; Missing = @('E:\Games') }
-$json = Format-GamesJson @('C:\G', 'E:\Games') $cat $sessions3 @('Racer') | ConvertFrom-Json
+$cat = @{ Games = @{ 'Racer' = @('C:\G\Racer'); 'New' = @('C:\G\New'); 'Shooter' = @('C:\Steam\common\Shooter') }; Exes = @{}
+          Sources = @{ 'Racer' = 'folder'; 'New' = 'folder'; 'Shooter' = 'steam' }; Missing = @('E:\Games') }
+$cfg = @{ GamesFolders = @('C:\G', 'E:\Games'); GameLaunchers = @('steam', 'gog'); GamesIgnored = @('Wallpaper Tool') }
+$json = Format-GamesJson $cfg $cat $sessions3 @('Racer') | ConvertFrom-Json
 Check 'json folders' (($json.folders | ForEach-Object { "$($_.path)=$($_.found)" }) -join ' ') 'C:\G=True E:\Games=False'
-Check 'json installed games' ($json.installed -join ',') 'New,Racer'
+Check 'json launchers' (($json.launchers | ForEach-Object { "$($_.id):$($_.enabled):$($_.games)" }) -join ' ') 'steam:True:1 epic:False:0 gog:True:0 xbox:False:0 ubisoft:False:0 ea:False:0'
+Check 'json installed games with their source' (($json.installed | ForEach-Object { "$($_.name)/$($_.source)" }) -join ',') 'New/folder,Racer/folder,Shooter/steam'
+Check 'json ignored games' ($json.ignored -join ',') 'Wallpaper Tool'
 Check 'json playing' ($json.playing -join ',') 'Racer'
 Check 'json sessions, counted only' $json.sessions.Count 2
 Check 'json session row' (($json.sessions[0][0..2] -join '|') + '|' + [double]$json.sessions[0][3] + '|' + [double]$json.sessions[0][4]) 'Racer|2026-12-04T18:00:00|2026-12-04T19:00:00|1|0.3'
-$empty = Format-GamesJson @() @{ Games = @{}; Exes = @{}; Missing = @() } @{} $null | ConvertFrom-Json
+$none = @{ GamesFolders = @(); GameLaunchers = @(); GamesIgnored = @() }
+$empty = Format-GamesJson $none @{ Games = @{}; Exes = @{}; Sources = @{}; Missing = @() } @{} $null | ConvertFrom-Json
 Check 'json with nothing set up' "$($empty.folders.Count) $($empty.installed.Count) $($empty.playing.Count) $($empty.sessions.Count)" '0 0 0 0'
+
+# ---- settings from the dashboard ------------------------------------------------------------
+
+function Check-Throws([string]$Name, [scriptblock]$Code, [string]$MessageLike) {
+    try { & $Code } catch {
+        if ($_.Exception.Message -like $MessageLike) { $script:passed++; return }
+        $script:failed++; Write-Host "FAIL: $Name`n  expected error like: $MessageLike`n  actual: $($_.Exception.Message)" -ForegroundColor Red; return
+    }
+    $script:failed++; Write-Host "FAIL: $Name (no error was thrown)" -ForegroundColor Red
+}
+$win = $env:SystemRoot
+Check 'folder list keeps valid folders, drops blanks and repeats' ((ConvertTo-FolderList @($win, '', $win, '%SystemRoot%')) -join '|') "$win|%SystemRoot%"
+Check-Throws 'a folder must exist' { ConvertTo-FolderList @('C:\No such folder 123') } 'folder not found*'
+Check-Throws 'a folder must be a full path' { ConvertTo-FolderList @('Games') } '*full path*'
+Check-Throws 'odd characters are refused' { ConvertTo-FolderList @('C:\Games\<x>') } '*not a valid folder path*'
+Check 'game names are trimmed, repeats dropped' ((ConvertTo-GameNameList @(' A ', 'B', 'A', '')) -join '|') 'A|B'
+
+# ---- game launchers -------------------------------------------------------------------------
+
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ('launchers-test-' + [Guid]::NewGuid().ToString('N'))
+function Put([string]$Rel, [string]$Text) {
+    $p = Join-Path $tmp $Rel
+    New-Item -ItemType Directory -Force -Path (Split-Path $p) | Out-Null
+    [IO.File]::WriteAllText($p, $Text)
+}
+try {
+    # Steam: the main folder and a second library on another drive.
+    $lib2 = Join-Path $tmp 'D\SteamLibrary'
+    Put 'Steam\steamapps\libraryfolders.vdf' ("`"libraryfolders`"`n{`n`t`"0`"`n`t{`n`t`t`"path`"`t`t`"" + (Join-Path $tmp 'Steam').Replace('\', '\\') +
+        "`"`n`t}`n`t`"1`"`n`t{`n`t`t`"path`"`t`t`"" + $lib2.Replace('\', '\\') + "`"`n`t}`n}")
+    Put 'Steam\steamapps\appmanifest_578080.acf' "`"AppState`"`n{`n`t`"appid`"`t`t`"578080`"`n`t`"name`"`t`t`"PUBG: BATTLEGROUNDS`"`n`t`"installdir`"`t`t`"PUBG`"`n}"
+    Put 'Steam\steamapps\appmanifest_228980.acf' "`"AppState`"`n{`n`t`"appid`"`t`t`"228980`"`n`t`"name`"`t`t`"Steamworks Common Redistributables`"`n`t`"installdir`"`t`t`"Steamworks Shared`"`n}"
+    Put 'D\SteamLibrary\steamapps\appmanifest_1245620.acf' "`"AppState`"`n{`n`t`"appid`"`t`t`"1245620`"`n`t`"name`"`t`t`"ELDEN RING`"`n`t`"installdir`"`t`t`"ELDEN RING`"`n}"
+    $steam = @(Get-SteamGames (Join-Path $tmp 'Steam'))
+    Check 'steam: games from every library, tools skipped' (($steam | ForEach-Object { $_.Name } | Sort-Object) -join ' / ') 'ELDEN RING / PUBG: BATTLEGROUNDS'
+    Check 'steam: game folder under steamapps\common' (($steam | Where-Object { $_.Name -eq 'ELDEN RING' }).Dir) (Join-Path $lib2 'steamapps\common\ELDEN RING')
+    Check 'steam: not installed gives nothing' @(Get-SteamGames (Join-Path $tmp 'nowhere')).Count 0
+    Check 'vdf values unescape backslashes' (Get-VdfValue '"path"   "D:\\Games\\Steam"' 'path') 'D:\Games\Steam'
+
+    # Epic: games only, finished installs only.
+    Put 'Epic\a.item' '{ "DisplayName": "Fortnite", "InstallLocation": "C:\\Epic\\Fortnite", "AppCategories": ["public", "games", "applications"] }'
+    Put 'Epic\b.item' '{ "DisplayName": "Unreal Engine", "InstallLocation": "C:\\Epic\\UE_5", "AppCategories": ["engines"] }'
+    Put 'Epic\c.item' '{ "DisplayName": "Half Done", "InstallLocation": "C:\\Epic\\HD", "AppCategories": ["games"], "bIsIncompleteInstall": true }'
+    Put 'Epic\d.item' 'not json'
+    $epic = @(Get-EpicGames (Join-Path $tmp 'Epic'))
+    Check 'epic: finished games only' (($epic | ForEach-Object { "$($_.Name)=$($_.Dir)" }) -join ' ') 'Fortnite=C:\Epic\Fortnite'
+
+    # Xbox app: games have a Content folder; GameSave and Shaders don't.
+    New-Item -ItemType Directory -Force -Path (Join-Path $tmp 'X\Games\Forza\Content'), (Join-Path $tmp 'X\Games\GameSave') | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $tmp 'X\.GamingRoot'), [byte[]](@(0x52, 0x47, 0x42, 0x58, 1, 0, 0, 0) + [Text.Encoding]::Unicode.GetBytes("Games`0")))
+    $xbox = @(Get-XboxGames @((Join-Path $tmp 'X') + '\'))
+    Check 'xbox: .GamingRoot names the folder, only real installs count' (($xbox | ForEach-Object { "$($_.Name)=$($_.Dir)" }) -join ' ') ('Forza=' + (Join-Path $tmp 'X\Games\Forza\Content'))
+    Check 'gaming root without the header is ignored' ($null -eq (Read-GamingRoot ([byte[]](1, 2, 3, 4, 5, 6, 7, 8, 9, 10)))) $true
+
+    # GOG / Ubisoft / EA: registry keys (a test key under HKCU).
+    $reg = 'HKCU:\Software\PowerUsageLoggerTest-' + [Guid]::NewGuid().ToString('N')
+    try {
+        New-Item -Path "$reg\1207658924" -Force | Out-Null
+        New-ItemProperty -Path "$reg\1207658924" -Name gameName -Value 'The Witcher 3' | Out-Null
+        New-ItemProperty -Path "$reg\1207658924" -Name path -Value 'D:\GOG Games\The Witcher 3' | Out-Null
+        New-Item -Path "$reg\541" -Force | Out-Null
+        New-ItemProperty -Path "$reg\541" -Name path -Value 'D:/Ubisoft/Far Cry 6/' | Out-Null
+        New-Item -Path "$reg\empty" -Force | Out-Null
+        $gog = @(Get-RegistryGames $reg 'gameName' 'path' 'gog')
+        Check 'registry: name from its value, or from the folder' (($gog | ForEach-Object { "$($_.Name)=$($_.Dir)" } | Sort-Object) -join ' | ') 'Far Cry 6=D:\Ubisoft\Far Cry 6 | The Witcher 3=D:\GOG Games\The Witcher 3'
+    } finally { Remove-Item -Path $reg -Recurse -Force -ErrorAction SilentlyContinue }
+
+    # A launcher game in the catalog, and the ignore list.
+    Put 'Lib\Shooter\Binaries\Win64\Shooter.exe' ''
+    Put 'Lib\Tool\Tool.exe' ''
+    $entries = @(@{ Name = 'Shooter'; Dir = (Join-Path $tmp 'Lib\Shooter'); Source = 'steam' }, @{ Name = 'Wallpaper Tool'; Dir = (Join-Path $tmp 'Lib\Tool'); Source = 'steam' })
+    $cat2 = New-GameCatalog $entries @('Wallpaper Tool') @()
+    Check 'launcher game found, with its source' "$(@($cat2.Games.Keys) -join ',')/$($cat2.Sources['Shooter'])" 'Shooter/steam'
+    Check 'its program, a few folders down' (@($cat2.Exes['Shooter']) -join ',') 'Shooter'
+    Check 'an ignored game is not tracked' $cat2.Exes.ContainsKey('Tool') $false
+} finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 
 # ---- result ---------------------------------------------------------------------------------
 

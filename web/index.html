@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="auto">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PC Power</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script>
+  // Apply the last theme straight away, so the page doesn't flash in the wrong colours while
+  // the first reading loads.
+  try { document.documentElement.dataset.theme = localStorage.getItem('theme') || 'auto'; } catch (e) { }
+</script>
+</head>
+<body>
+<div id="app"></div>
+<noscript>The dashboard needs JavaScript.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

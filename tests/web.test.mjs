@@ -1,0 +1,187 @@
+// Tests for the dashboard's logic (web/lib.js): prices, bill periods, totals, budget, history and
+// games. lib.js has no DOM code, so it runs in Node as it is; no browser or logger needed:
+//
+//   node tests/web.test.mjs
+
+import assert from 'node:assert/strict';
+import * as L from '../web/lib.js';
+
+let passed = 0;
+async function test(name, fn) {
+  try { await fn(); passed++; } catch (e) { console.error('FAIL: ' + name + '\n  ' + e.message); process.exitCode = 1; }
+}
+
+const config = (over = {}) => ({
+  currency: 'Rs ', prices: [{ from: '', rate: 8 }], billCycleStart: '', billCycleMonths: 1, budget: 0, co2KgPerKWh: 0.7, ...over,
+});
+const D = (y, m, d) => new Date(y, m - 1, d);
+
+// ---- prices ----
+await test('price history: each day uses its own price', () => {
+  const p = [{ from: '', rate: 8 }, { from: '2026-11-01', rate: 9.5 }];
+  assert.equal(L.rateFor(p, '2020-01-01'), 8);
+  assert.equal(L.rateFor(p, '2026-10-31'), 8);
+  assert.equal(L.rateFor(p, '2026-11-01'), 9.5);
+});
+await test('no price means no cost', () => {
+  assert.equal(L.costOf(config({ prices: [] }), '2026-11-01', 1), null);
+  assert.equal(L.costOf(config(), '2026-11-01', 2), 16);
+});
+
+// ---- bill periods ----
+await test('calendar months', () => {
+  const c = config();
+  assert.equal(L.cycleLabel(c, L.cycleOf(c, D(2026, 11, 15))), 'Nov 2026');
+  assert.equal(L.cycleOf(c, D(2026, 11, 15)).days, 30);
+  assert.equal(L.periodWord(c), 'month');
+});
+await test('custom start day, short months and leap years', () => {
+  const c = config({ billCycleStart: '2026-01-31' });
+  assert.equal(L.dateKey(L.cycleOf(c, D(2026, 2, 28)).start), '2026-02-28');
+  assert.equal(L.dateKey(L.cycleOf(c, D(2026, 3, 1)).start), '2026-02-28');
+  assert.equal(L.dateKey(L.cycleOf(c, D(2026, 3, 31)).start), '2026-03-31');
+  assert.equal(L.dateKey(L.cycleOf(c, D(2028, 2, 29)).start), '2028-02-29');
+  assert.equal(L.periodWord(c), 'bill period');
+});
+await test('two-month periods', () => {
+  const c = config({ billCycleStart: '2026-12-12', billCycleMonths: 2 });
+  assert.equal(L.cycleLabel(c, L.cycleOf(c, D(2027, 1, 5))), '12 Dec 2026 – 11 Feb 2027');
+  assert.equal(L.cycleLabel(c, L.cycleOf(c, D(2026, 11, 15))), '12 Oct – 11 Dec 2026');
+});
+
+// ---- totals, projection, budget ----
+const days = [
+  ['2026-10-31', 2, 0.1, 0.1, 0.4, 0.5, 0.1, 0],
+  ['2026-11-01', 4, 0.2, 0.3, 1.0, 1.5, 0.25, 0.05],
+  ['2026-11-02', 3, 0.2, 0.2, 2.0, 0, 0, 0],
+];
+await test('period totals include idle time and idle cost', () => {
+  const c = config();
+  const t = L.cycleTotals(c, days).get(L.cycleIndex(c, D(2026, 11, 1)));
+  assert.equal(t.wall, 3);
+  assert.equal(t.cost, 24);
+  assert.equal(t.idleH, 1.5);
+  assert.equal(t.idleCost, 2);
+  assert.equal(t.days, 2);
+});
+await test('projection needs 3 days, then extends the daily average', () => {
+  const c = config();
+  assert.equal(L.currentPeriod(c, days, new Date(2026, 10, 2, 12)).projCost, null);
+  const p = L.currentPeriod(c, days, new Date(2026, 10, 4));          // 3 days into November
+  assert.equal(p.dayNo, 4);
+  assert.equal(Math.round(p.projKWh), 30);                            // 3 kWh in 3 days, 30 days
+  assert.equal(Math.round(p.projCost), 240);
+});
+await test('budget states', () => {
+  assert.equal(L.budgetState(0, 20, 80), null);
+  assert.equal(L.budgetState(100, 20, 80), 'ok');
+  assert.equal(L.budgetState(100, 20, null), 'ok');
+  assert.equal(L.budgetState(100, 20, 150), 'warn');
+  assert.equal(L.budgetState(100, 120, 150), 'over');
+});
+await test('CO2 only when a factor is set', () => {
+  assert.equal(L.co2(config(), 2), 1.4);
+  assert.equal(L.co2(config({ co2KgPerKWh: 0 }), 2), null);
+});
+
+// ---- formatting ----
+await test('formatting', () => {
+  assert.equal(L.fmtKWh(0.1234), '0.123');
+  assert.equal(L.fmtKWh(12.345), '12.3');
+  assert.equal(L.fmtDur(1.5), '1 h 30 m');
+  assert.equal(L.fmtDur(0.25), '15 m');
+  assert.equal(L.money(config(), 12.345), 'Rs 12.35');
+  assert.equal(L.plural(1, 'game'), '1 game');
+  assert.equal(L.plural(3, 'game'), '3 games');
+  const now = new Date(2026, 11, 6, 22, 0);
+  assert.equal(L.fmtWhen('2026-12-06T21:40:00', now), 'Today 21:40');
+  assert.equal(L.fmtWhen('2026-12-05T21:40:00', now), 'Yesterday 21:40');
+  assert.equal(L.fmtWhen('2026-11-03T10:00:00', now), '3 Nov');
+  assert.equal(L.fmtWhen('2025-11-03T10:00:00', now), '3 Nov 2025');
+  assert.equal(L.greeting(new Date(2026, 0, 1, 9)), 'Good morning');
+  assert.equal(L.greeting(new Date(2026, 0, 1, 20)), 'Good evening');
+});
+await test('axis steps are clean numbers', () => {
+  assert.deepEqual(L.niceAxis(3.7), { step: 1, max: 4 });
+  assert.deepEqual(L.niceAxis(180), { step: 50, max: 200 });
+});
+
+// ---- history ----
+await test('month summary: totals, busiest day, no comparison while in progress', () => {
+  const s = L.histSummary(days, { mode: 'month', y: 2026, m: 10 }, new Date(2026, 10, 2));
+  assert.equal(s.title, 'November 2026');
+  assert.equal(s.st.wall, 3);
+  assert.equal(s.st.best[0], '2026-11-02');
+  assert.equal(s.current, true);
+  assert.equal(s.cmp, null);
+  assert.equal(s.n, 30);
+});
+await test('finished month compares with the one before', () => {
+  const s = L.histSummary(days, { mode: 'month', y: 2026, m: 10 }, new Date(2027, 0, 5));
+  assert.equal(s.cmp, '▲ 650% vs October');
+});
+await test('year summary: busiest month', () => {
+  const s = L.histSummary(days, { mode: 'year', y: 2026 }, new Date(2026, 11, 1));
+  assert.equal(s.bestM, 10);
+  assert.equal(s.months[9].wall, 0.4);
+});
+await test('heat levels', () => {
+  assert.equal(L.heatLevel(0, 4), 0);
+  assert.equal(L.heatLevel(1, 4), 1);
+  assert.equal(L.heatLevel(4, 4), 4);
+  assert.equal(L.mondayOffset(2026, 11), 1);   // 1 Dec 2026 is a Tuesday
+});
+
+// ---- games ----
+const games = {
+  installed: [{ name: 'Racer', source: 'folder' }, { name: 'Shooter', source: 'steam' }, { name: 'New Game', source: 'epic' }],
+  playing: ['Racer'],
+  sessions: [
+    ['Old Game', '2026-10-15T20:00:00', '2026-10-15T22:00:00', 2, 0.5],
+    ['Racer', '2026-11-01T20:00:00', '2026-11-01T21:30:00', 1.5, 0.3],
+    ['Shooter', '2026-11-02T22:00:00', '2026-11-02T23:00:00', 1, 0.4],
+    ['Racer', '2026-11-02T10:00:00', '2026-11-02T10:30:00', 0.5, 0.1],
+  ],
+};
+await test('each game adds up, with average power and cost per hour', () => {
+  const c = config({ prices: [{ from: '', rate: 8 }, { from: '2026-11-02', rate: 10 }] });
+  const t = L.gameTotals(c, games);
+  assert.equal(t.map(g => g.name).join(','), 'Old Game,Racer,Shooter,New Game');
+  const racer = t.find(g => g.name === 'Racer');
+  assert.equal(racer.hours, 2);
+  assert.equal(racer.sessions, 2);
+  assert.equal(Math.round(racer.cost * 100) / 100, 0.3 * 8 + 0.1 * 10);   // each session at its day's price
+  assert.equal(Math.round(racer.avgW), 200);                                // 0.4 kWh over 2 h
+  assert.equal(racer.costPerHour, racer.cost / 2);
+  assert.equal(racer.source, 'folder');
+  assert.equal(racer.playing, true);
+  assert.equal(racer.last, '2026-11-02T10:30:00');
+});
+await test('deleted games keep their record; installed but unplayed games are listed', () => {
+  const t = L.gameTotals(config(), games);
+  const old = t.find(g => g.name === 'Old Game');
+  assert.equal(old.installed, false);
+  assert.equal(old.hours, 2);
+  const fresh = t.find(g => g.name === 'New Game');
+  assert.equal(fresh.sessions, 0);
+  assert.equal(fresh.avgW, null);
+});
+await test('no price: no cost per hour', () => {
+  const t = L.gameTotals(config({ prices: [] }), games);
+  assert.equal(t.find(g => g.name === 'Racer').costPerHour, null);
+});
+await test('play stats for a range, with the most played game', () => {
+  const s = L.playStats(config(), games, '2026-11-01', '2026-12-01');
+  assert.equal(s.hours, 3);
+  assert.equal(s.sessions, 3);
+  assert.equal(s.top.name, 'Racer');
+  assert.equal(Math.round(s.kwh * 10) / 10, 0.8);
+});
+await test('the current session of a running game', () => {
+  const now = new Date(2026, 10, 2, 10, 31).getTime();
+  assert.equal(L.currentSession(games, 'Racer', now)[1], '2026-11-02T10:00:00');
+  assert.equal(L.currentSession(games, 'Racer', now + 10 * 60000), null);   // ended long ago
+  assert.equal(L.currentSession(games, 'Nope', now), null);
+});
+
+console.log(`${passed} passed, ${process.exitCode ? 'some' : 0} failed`);

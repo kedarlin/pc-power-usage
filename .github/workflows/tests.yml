@@ -38,4 +38,4 @@ jobs:
           node-version: 20
 
       - name: Dashboard tests
-        run: node tests/dashboard.test.mjs
+        run: node tests/web.test.mjs
