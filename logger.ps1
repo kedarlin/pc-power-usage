@@ -5,7 +5,8 @@
   power from CPU usage, adds an allowance for the rest of the system, PSU losses and
   (optionally) the monitor, and accumulates energy per day and per hour into data\.
   It also notices when you're away from the keyboard, warns you when the bill is heading over
-  your budget, and serves the live dashboard at http://localhost:<Port>/ (this PC only).
+  your budget, records how long each game in your games folders runs (games.ps1), and serves
+  the live dashboard at http://localhost:<Port>/ (this PC only).
 
   Started hidden at logon by the Startup shortcut that install.ps1 creates.
   Settings live in config.json; edits are picked up within ~30 seconds (except Port,
@@ -16,10 +17,12 @@ $ErrorActionPreference = 'Stop'
 
 $Root = $PSScriptRoot
 . (Join-Path $Root 'core.ps1')
+. (Join-Path $Root 'games.ps1')
 
 $DataDir    = Join-Path $Root 'data'
 $CsvPath    = Join-Path $DataDir 'daily.csv'
 $HourlyPath = Join-Path $DataDir 'hourly.csv'
+$GamesPath  = Join-Path $DataDir 'game-sessions.csv'
 $AlertsPath = Join-Path $DataDir 'alerts.txt'
 $LogPath    = Join-Path $DataDir 'logger.log'
 $OldLogPath = Join-Path $DataDir 'logger.old.log'
@@ -28,6 +31,7 @@ $ConfigPath = Join-Path $Root 'config.json'
 $HistoryMs        = 30 * 60 * 1000  # live history kept for the dashboard chart
 $SaveEverySeconds = 30              # most that is lost if the PC loses power
 $HourlyDaysSent   = 70              # hourly totals sent to the dashboard (covers a 2-month bill)
+$GameRescanMinutes = 30             # full rescan of the games folders; changes are noticed sooner
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
@@ -76,7 +80,8 @@ $DefaultConfig = [ordered]@{
     Budget          = 0     # per bill period; 0 = no budget alerts
     Co2KgPerKWh     = 0     # grid emission factor; 0 = don't show CO2
 }
-# Prices is a price list (see core.ps1), kept separately because it's not a single value.
+# Prices is a price list (see core.ps1) and GamesFolders a list of folders (see games.ps1),
+# kept separately because they're not single values.
 $NumericKeys = @('Port', 'SampleSeconds', 'CpuIdleWatts', 'CpuMaxWatts', 'OtherWatts', 'PsuEfficiency',
                  'MonitorWatts', 'IdleMinutes', 'BillCycleMonths', 'Budget', 'Co2KgPerKWh')
 $MaxCurrencyLength = 10
@@ -85,6 +90,7 @@ function Read-Config {
     $cfg = @{}
     foreach ($k in $DefaultConfig.Keys) { $cfg[$k] = $DefaultConfig[$k] }
     $cfg.Prices = @()
+    $cfg.GamesFolders = @()
     $json = $null
     if (Test-Path $ConfigPath) {
         try {
@@ -123,6 +129,10 @@ function Read-Config {
             $cfg.Prices = @(@{ From = ''; Rate = $old })
         }
     }
+    # Kept as written (e.g. '%USERPROFILE%\Saved Games'); games.ps1 expands it when scanning.
+    if ($json -and $null -ne $json.GamesFolders) {
+        $cfg.GamesFolders = @(@($json.GamesFolders) | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { $_.Trim() })
+    }
     $cfg
 }
 
@@ -152,7 +162,8 @@ function Write-Config($Cfg) {
         '  "BillCycleStart": "' + $Cfg.BillCycleStart + '",'
         '  "BillCycleMonths": ' + $Cfg.BillCycleMonths + ','
         '  "Budget": ' + (JsonNum $Cfg.Budget) + ','
-        '  "Co2KgPerKWh": ' + (JsonNum $Cfg.Co2KgPerKWh)
+        '  "Co2KgPerKWh": ' + (JsonNum $Cfg.Co2KgPerKWh) + ','
+        '  "GamesFolders": [' + (@($Cfg.GamesFolders | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + ']'
         '}'
     )
     Write-FileSafely $ConfigPath (($lines -join "`r`n") + "`r`n")
@@ -201,10 +212,14 @@ function Save-DataFile([string]$Path, [string]$Text) {
 function Save-All {
     Save-DataFile $CsvPath (Format-DailyCsv $Days)
     Save-DataFile $HourlyPath (Format-HourlyCsv $Hours)
+    # No file until a game has been played, for people who don't use game tracking.
+    if ($GameSessions.Count -or (Test-Path $GamesPath)) { Save-DataFile $GamesPath (Format-GameSessionsCsv $GameSessions) }
 }
 
 $Days  = Read-DataFile $CsvPath ${function:ConvertFrom-DailyCsv}
 $Hours = Read-DataFile $HourlyPath ${function:ConvertFrom-HourlyCsv}
+$GameSessions = Read-DataFile $GamesPath ${function:ConvertFrom-GameSessionsCsv}
+$LastSession  = Get-LastSessions $GameSessions
 
 # ---- sensors ------------------------------------------------------------------------------
 
@@ -268,6 +283,70 @@ function Get-IdleSeconds {
     if (-not $IdleTimerOk) { return 0.0 }
     try { [PowerUsage.UserInput]::IdleSeconds() } catch { 0.0 }
 }
+
+# ---- games --------------------------------------------------------------------------------
+
+# Full path of a running program's exe. PowerShell's own Process.Path asks for more access than
+# Windows gives for programs running as administrator (which some games do); this asks only for
+# the limited "query" access, which usually works for those too. $null if Windows refuses.
+$ProcPathOk = $false
+try {
+    Add-Type -Namespace PowerUsage -Name Processes -UsingNamespace System.Text -MemberDefinition @'
+[DllImport("kernel32.dll")]
+static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+[DllImport("kernel32.dll")]
+static extern bool CloseHandle(IntPtr handle);
+public static string ImagePath(int pid) {
+    IntPtr h = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+    if (h == IntPtr.Zero) return null;
+    try {
+        var sb = new StringBuilder(1024);
+        int size = sb.Capacity;
+        return QueryFullProcessImageName(h, 0, sb, ref size) ? sb.ToString() : null;
+    } finally { CloseHandle(h); }
+}
+'@
+    $ProcPathOk = $true
+} catch { Write-Log "program paths unavailable, games are matched by program name only: $_" }
+
+$GameCatalog = @{ Games = @{}; Exes = @{}; Missing = @() }
+$GameStamp   = $null
+
+# Rescans the games folders and logs what changed.
+function Update-GameCatalog {
+    try {
+        $new = Get-GameCatalog $cfg.GamesFolders
+        foreach ($f in $cfg.GamesFolders) {
+            if ($new.Missing -contains $f) { Write-Problem "games:$f" "games folder not found: $f" }
+            else { Clear-Problem "games:$f" "games folder found: $f" }
+        }
+        $before = @($GameCatalog.Games.Keys | Sort-Object) -join ', '
+        $after  = @($new.Games.Keys | Sort-Object) -join ', '
+        if ($after -ne $before) { Write-Log "games: $(if ($after) { $after } else { 'none found' })" }
+        $script:GameCatalog = $new
+        $script:GameStamp = Get-GameFoldersStamp $cfg.GamesFolders
+        Clear-Problem 'games-scan' 'games folders readable again'
+    } catch { Write-Problem 'games-scan' "could not scan the games folders: $_" }
+}
+
+# Games running right now. Only processes named like one of the games' programs are looked at.
+function Get-RunningGames {
+    if ($GameCatalog.Exes.Count -eq 0) { return @() }
+    $procs = @()
+    foreach ($p in [Diagnostics.Process]::GetProcesses()) {
+        try {
+            if ($GameCatalog.Exes.ContainsKey($p.ProcessName)) {
+                $path = if ($ProcPathOk) { [PowerUsage.Processes]::ImagePath($p.Id) } else { $null }
+                $procs += @{ Name = $p.ProcessName; Path = $path }
+            }
+        } catch { } finally { $p.Dispose() }
+    }
+    Find-RunningGames $GameCatalog $procs
+}
+
+Update-GameCatalog
 
 # ---- notifications ------------------------------------------------------------------------
 # Windows toast notifications, sent as Windows PowerShell (no app registration needed).
@@ -354,9 +433,16 @@ function Add-Sample {
     $hourKey = $key + ' ' + $now.ToString('HH', $Inv)
     $Hours[$hourKey] = [double]$Hours[$hourKey] + $wallWh
 
+    $playing = @()
+    try {
+        $playing = @(Get-RunningGames)
+        foreach ($g in @(Add-GameSample $GameSessions $LastSession $playing $now $dt $wallWh)) { Write-Log "game started: $g" }
+        Clear-Problem 'games' 'game tracking working again'
+    } catch { Write-Problem 'games' "game tracking failed: $_" }
+
     $ms = [double][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $script:Live = @{ T = $ms; CpuW = $cpuW; GpuW = $gpuW; MonW = $monW; WallW = $wallW; CpuUtil = $util
-                      GpuOk = ($null -ne $gpu); Idle = $idle; IdleSec = $idleSec }
+                      GpuOk = ($null -ne $gpu); Idle = $idle; IdleSec = $idleSec; Playing = $playing }
     $histT.Add($ms); $histCpu.Add($cpuW); $histGpu.Add($gpuW); $histWall.Add($wallW)
     while ($histT.Count -gt 0 -and $histT[0] -lt $ms - $HistoryMs) {
         $histT.RemoveAt(0); $histCpu.RemoveAt(0); $histGpu.RemoveAt(0); $histWall.RemoveAt(0)
@@ -378,7 +464,8 @@ function Get-LiveJson {
     if ($Live) {
         $now = '{"t":' + (Num $Live.T 0) + ',"cpuW":' + (Num $Live.CpuW 1) + ',"gpuW":' + (Num $Live.GpuW 1) +
                ',"monW":' + (Num $Live.MonW 1) + ',"wallW":' + (Num $Live.WallW 1) + ',"cpuUtil":' + (Num $Live.CpuUtil 1) +
-               ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) + '}'
+               ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) +
+               ',"playing":[' + (@($Live.Playing | ForEach-Object { ConvertTo-JsonString $_ }) -join ',') + ']}'
     }
     $config = '{"sampleSeconds":' + (Num $cfg.SampleSeconds 0) + ',"cpuIdleWatts":' + (Num $cfg.CpuIdleWatts 1) +
               ',"cpuMaxWatts":' + (Num $cfg.CpuMaxWatts 1) + ',"otherWatts":' + (Num $cfg.OtherWatts 1) +
@@ -490,6 +577,10 @@ function Invoke-Request($Context) {
         switch ($Context.Request.Url.AbsolutePath) {
             '/'             { Send-Response $Context ([IO.File]::ReadAllText((Join-Path $Root 'dashboard.html'))) 'text/html; charset=utf-8' }
             '/api/live'     { Send-Response $Context (Get-LiveJson) 'application/json; charset=utf-8' }
+            '/api/games'    {
+                $playing = if ($Live) { $Live.Playing } else { @() }
+                Send-Response $Context (Format-GamesJson $cfg.GamesFolders $GameCatalog $GameSessions $playing) 'application/json; charset=utf-8'
+            }
             '/api/settings' { Save-Settings $Context }
             default         { Send-Response $Context 'Not found' 'text/plain; charset=utf-8' 404 }
         }
@@ -518,6 +609,7 @@ $listener = Start-Server
 $pending  = if ($listener) { $listener.GetContextAsync() } else { $null }
 $nextSampleUtc = [DateTime]::UtcNow.AddSeconds($cfg.SampleSeconds)
 $nextSaveUtc   = [DateTime]::UtcNow.AddSeconds($SaveEverySeconds)
+$nextGameScanUtc = [DateTime]::UtcNow.AddMinutes($GameRescanMinutes)
 Write-Log "started (dashboard: http://localhost:$($cfg.Port)/)"
 
 try {
@@ -545,10 +637,22 @@ try {
         if ($nowUtc -ge $nextSaveUtc) {
             Save-All
             $stamp = Get-ConfigStamp
+            $rescan = $nowUtc -ge $nextGameScanUtc
             if ($stamp -ne $cfgStamp) {
+                $oldFolders = $cfg.GamesFolders -join '|'
                 $cfg = Read-Config
                 $cfgStamp = $stamp
                 Write-Log 'config.json reloaded'
+                if (($cfg.GamesFolders -join '|') -ne $oldFolders) { $rescan = $true }
+            }
+            # A new or removed game shows in the folders' fingerprint, so it's picked up within
+            # 30 s; the full rescan catches anything the fingerprint can't see.
+            if (-not $rescan -and $cfg.GamesFolders.Count) {
+                try { $rescan = (Get-GameFoldersStamp $cfg.GamesFolders) -ne $GameStamp } catch { }
+            }
+            if ($rescan) {
+                Update-GameCatalog
+                $nextGameScanUtc = $nowUtc.AddMinutes($GameRescanMinutes)
             }
             Invoke-BudgetCheck
             $nextSaveUtc = $nowUtc.AddSeconds($SaveEverySeconds)
