@@ -8,6 +8,8 @@ with a live dashboard in your browser at **http://localhost:47800/**.
 - Runs quietly in the background from logon, with no admin rights and nothing to install
   beyond what ships with Windows.
 - Shows live watts, a 30-minute chart, per-day and hour-of-day totals.
+- A **History** view with a calendar of every day, month and year totals, and a button that
+  turns a month or year into an Instagram-story image.
 - Set your electricity price and the dashboard shows your **bill building up live** for your
   real billing period (monthly or every 2 months), with a projection for the whole period.
 - Helps you **save money**: shows what the PC costs while nobody's using it, and sends a
@@ -133,6 +135,30 @@ Windows normally switches the screen off when you're away.
 
 The **By hour of day** chart adds up this bill period's energy for each hour of the day, so you
 can see whether it's evening gaming, overnight downloads or the PC left on at work hours.
+
+## History: calendar, month and year
+
+Click **History** at the top of the dashboard (or open **http://localhost:47800/#history**).
+The live page is still there under **Live**.
+
+- **Month:** a calendar where each day shows its kWh and gets darker on heavier days, with
+  totals for the month: energy used, hours on, hours idle and the busiest day. Click a day
+  to see its own totals; today also shows an hour-by-hour chart. Use the arrows to go back
+  through earlier months.
+- **Year:** energy per month, and every day of the year as a small heat-map. Click a month
+  to open it.
+- **Share as story:** saves the month or year on screen as a 1080 &times; 1920 image, the
+  size of an Instagram story. It's drawn in your browser and nothing is uploaded; send the
+  image to your phone (WhatsApp Web, Phone Link, a cable) to post it. Where the browser
+  offers it, **Share&hellip;** opens the Windows share sheet instead.
+
+History shows energy and time only, not money, since prices and bill periods change over
+time; the **Electricity bill** card on the Live page has the costs. A month or year still in
+progress says "so far", and comparisons with the previous month or year are shown only once
+it's finished.
+
+Nothing extra is stored for this: it's all worked out from `data\daily.csv`, which keeps
+one row per day forever (about 25 KB a year), so every past day stays available.
 
 ## Settings
 
