@@ -3,11 +3,14 @@
   them are running, play sessions and their file. Dot-sourcing this file has no side effects.
   Needs core.ps1 ($Inv, Num, ConvertTo-JsonString).
 
-  A game is a subfolder of one of the games folders in config.json (GamesFolders), named after
-  the folder: "D:\Games\Elden Ring" is "Elden Ring". It counts as running while any of its
-  programs (.exe files anywhere inside that folder) is running, except the helpers that ship
-  with games: installers, uninstallers and crash reporters. Folders without programs (saves,
-  backups) are not games.
+  Games come from two places:
+  - games folders in config.json (GamesFolders): each subfolder is a game, named after the
+    folder, so "D:\Games\Elden Ring" is "Elden Ring";
+  - game launchers (GameLaunchers): Steam, Epic, GOG, the Xbox app, Ubisoft Connect and the EA
+    app keep lists of the games they installed and where, which are read without admin rights.
+  A game counts as running while any of its programs (.exe files inside its folder) is running,
+  except the helpers that ship with games: installers, uninstallers and crash reporters.
+  Folders without programs (saves, backups) are not games. Games in GamesIgnored aren't tracked.
 
   Records are kept by game name in data\game-sessions.csv, so a game's history stays after the
   game is deleted, and carries on if it's installed again under the same folder name.
@@ -29,43 +32,201 @@ function Test-GameHelper([string]$RelativePath) {
     $false
 }
 
-# ---- installed games ----------------------------------------------------------------------
+# ---- games folders ------------------------------------------------------------------------
 
-# Scans the games folders. Folder paths may use environment variables (%USERPROFILE%).
-# Returns @{ Games = @{ name = @(game folder paths) }; Exes = @{ program name = @(game names) };
-#            Missing = @(configured folders that don't exist) }
-# Program names are without '.exe', as Windows names running processes. Hashtable keys ignore case.
-function Get-GameCatalog($Folders) {
-    $games = @{}; $exes = @{}; $missing = @()
+# Checks a list of games folders sent from the dashboard. Each must be a full path to a folder
+# that exists (environment variables allowed). Returns the list without duplicates; throws a
+# readable message on the first bad one.
+function ConvertTo-FolderList($Items) {
+    $list = @()
+    foreach ($item in @($Items)) {
+        if ($null -eq $item) { continue }
+        $f = ([string]$item).Trim()
+        if ($f -eq '') { continue }
+        if ($f.Length -gt 260 -or $f -match '[\x00-\x1f"<>|?*]') { throw "'$f' is not a valid folder path" }
+        $full = [Environment]::ExpandEnvironmentVariables($f)
+        if (-not [IO.Path]::IsPathRooted($full) -or $full -notmatch '^([a-zA-Z]:\\|\\\\)') { throw "'$f' must be a full path, like D:\Games" }
+        if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw "folder not found: $f" }
+        if ($list -notcontains $f) { $list += $f }
+    }
+    if ($list.Count -gt 20) { throw 'too many games folders (20 at most)' }
+    $list
+}
+
+# Games in the games folders: one per subfolder. @{ Entries = @(@{ Name; Dir; Source }); Missing }
+function Get-FolderGames($Folders) {
+    $entries = @(); $missing = @()
     foreach ($raw in $Folders) {
         $root = [Environment]::ExpandEnvironmentVariables([string]$raw)
         if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { $missing += $raw; continue }
         foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
-            $names = @()
-            foreach ($f in @(Get-ChildItem -LiteralPath $dir.FullName -Recurse -File -Filter *.exe -ErrorAction SilentlyContinue)) {
-                # -Filter *.exe also matches e.g. '.exe_' through old 8.3 short names.
-                if ($f.Extension -ne '.exe') { continue }
-                if (Test-GameHelper $f.FullName.Substring($dir.FullName.Length + 1)) { continue }
-                $names += $f.BaseName
-            }
-            if (-not $names.Count) { continue }
-            $game = $dir.Name
-            if (-not $games.ContainsKey($game)) { $games[$game] = @() }
-            $games[$game] += $dir.FullName.TrimEnd('\')
-            foreach ($n in ($names | Sort-Object -Unique)) {
-                if (-not $exes.ContainsKey($n)) { $exes[$n] = @() }
-                if ($exes[$n] -notcontains $game) { $exes[$n] += $game }
-            }
+            $entries += @{ Name = $dir.Name; Dir = $dir.FullName; Source = 'folder' }
         }
     }
-    @{ Games = $games; Exes = $exes; Missing = $missing }
+    @{ Entries = $entries; Missing = $missing }
 }
 
-# A cheap fingerprint of the games folders: each game folder's name and last change. It changes
-# when a game folder is added, removed or renamed, or files are added to or removed from a game
-# folder's top level (where installers put the game's program), so the logger can rescan then
-# instead of waiting for its regular rescan.
-function Get-GameFoldersStamp($Folders) {
+# ---- game launchers -----------------------------------------------------------------------
+# Each reader returns @(@{ Name; Dir; Source }) and takes where to look as a parameter, so the
+# tests can point it at sample files. Anything it can't read is skipped, never an error.
+
+$GameLaunchers = [ordered]@{ steam = 'Steam'; epic = 'Epic Games'; gog = 'GOG Galaxy'; xbox = 'Xbox app'; ubisoft = 'Ubisoft Connect'; ea = 'EA app' }
+
+# Steam apps that aren't games but run alongside them or all day: Steamworks redistributables,
+# SteamVR, Wallpaper Engine, OBS Studio, Blender, and the Linux runtimes.
+$SteamSkipApps = @('228980', '250820', '431960', '1905180', '365670', '1070560', '1391110', '1628350')
+
+# A "key" "value" pair from Steam's text files (.vdf / .acf). Backslashes come doubled.
+function Get-VdfValue([string]$Text, [string]$Key) {
+    $m = [regex]::Match($Text, '"' + [regex]::Escape($Key) + '"\s+"((?:[^"\\]|\\.)*)"')
+    if ($m.Success) { $m.Groups[1].Value.Replace('\\', '\') } else { $null }
+}
+
+function Get-SteamRoot {
+    try { ([string](Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction Stop).SteamPath).Replace('/', '\') } catch { $null }
+}
+
+# Steam: steamapps\libraryfolders.vdf lists every library folder; each holds one
+# appmanifest_<id>.acf per installed app, with its name and folder under steamapps\common.
+function Get-SteamGames([string]$SteamRoot) {
+    if (-not $SteamRoot -or -not (Test-Path -LiteralPath $SteamRoot -PathType Container)) { return @() }
+    $libs = @($SteamRoot)
+    $vdf = Join-Path $SteamRoot 'steamapps\libraryfolders.vdf'
+    if (Test-Path -LiteralPath $vdf) {
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText($vdf), '"path"\s+"((?:[^"\\]|\\.)*)"')) { $libs += $m.Groups[1].Value.Replace('\\', '\') }
+    }
+    $seen = @{}
+    $out = @()
+    foreach ($lib in $libs) {
+        $apps = Join-Path $lib.TrimEnd('\') 'steamapps'
+        if ($seen[$apps]) { continue }
+        $seen[$apps] = $true
+        foreach ($f in @(Get-ChildItem -LiteralPath $apps -Filter 'appmanifest_*.acf' -File -ErrorAction SilentlyContinue)) {
+            try { $t = [IO.File]::ReadAllText($f.FullName) } catch { continue }
+            $name = Get-VdfValue $t 'name'
+            $dir = Get-VdfValue $t 'installdir'
+            if (-not $name -or -not $dir -or $SteamSkipApps -contains (Get-VdfValue $t 'appid')) { continue }
+            $out += @{ Name = $name; Dir = (Join-Path $apps "common\$dir"); Source = 'steam' }
+        }
+    }
+    $out
+}
+
+# Epic: one JSON .item file per installed app; tools and half-finished installs are skipped.
+function Get-EpicGames([string]$ManifestDir) {
+    $out = @()
+    foreach ($f in @(Get-ChildItem -LiteralPath $ManifestDir -Filter '*.item' -File -ErrorAction SilentlyContinue)) {
+        try { $j = [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json } catch { continue }
+        if ($j.bIsIncompleteInstall) { continue }
+        if ($null -ne $j.AppCategories -and @($j.AppCategories) -notcontains 'games') { continue }
+        if ($j.DisplayName -and $j.InstallLocation) { $out += @{ Name = [string]$j.DisplayName; Dir = [string]$j.InstallLocation; Source = 'epic' } }
+    }
+    $out
+}
+
+# GOG, Ubisoft and EA: one registry key per game, holding its folder and usually its name. A game
+# without a name value is named after its folder.
+function Get-RegistryGames([string]$Key, [string]$NameValue, [string]$DirValue, [string]$Source) {
+    $out = @()
+    foreach ($k in @(Get-ChildItem -LiteralPath $Key -ErrorAction SilentlyContinue)) {
+        try { $p = Get-ItemProperty -LiteralPath $k.PSPath -ErrorAction Stop } catch { continue }
+        $dir = ([string]$p.$DirValue).Replace('/', '\').TrimEnd('\')
+        if (-not $dir) { continue }
+        $name = if ($NameValue -and $p.$NameValue) { [string]$p.$NameValue } else { Split-Path $dir -Leaf }
+        $out += @{ Name = $name; Dir = $dir; Source = $Source }
+    }
+    $out
+}
+
+# The Xbox app installs to <drive>:\XboxGames\<game>\Content by default. A drive's .GamingRoot
+# file names that folder: 'RGBX', a 4-byte count, then the path in UTF-16.
+function Read-GamingRoot([byte[]]$Bytes) {
+    if ($Bytes.Length -lt 10 -or [Text.Encoding]::ASCII.GetString($Bytes, 0, 4) -ne 'RGBX') { return $null }
+    $path = [Text.Encoding]::Unicode.GetString($Bytes, 8, $Bytes.Length - 8).Split([char]0)[0]
+    if ($path) { $path } else { $null }
+}
+
+function Get-XboxGames($DriveRoots) {
+    $out = @()
+    foreach ($root in $DriveRoots) {
+        $folder = 'XboxGames'
+        $gr = Join-Path $root '.GamingRoot'
+        if (Test-Path -LiteralPath $gr) {
+            try { $p = Read-GamingRoot ([IO.File]::ReadAllBytes($gr)); if ($p) { $folder = $p } } catch { }
+        }
+        $base = Join-Path $root $folder
+        foreach ($d in @(Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue)) {
+            # Only real installs have a Content folder; XboxGames also holds GameSave, Shaders, etc.
+            $content = Join-Path $d.FullName 'Content'
+            if (Test-Path -LiteralPath $content -PathType Container) { $out += @{ Name = $d.Name; Dir = $content; Source = 'xbox' } }
+        }
+    }
+    $out
+}
+
+# Games from the enabled launchers (ids from $GameLaunchers), only those whose folder exists.
+function Get-LauncherGames($Enabled) {
+    $all = @()
+    foreach ($id in $Enabled) {
+        try {
+            $found = switch ($id) {
+                'steam'   { Get-SteamGames (Get-SteamRoot) }
+                'epic'    { Get-EpicGames (Join-Path $env:ProgramData 'Epic\EpicGamesLauncher\Data\Manifests') }
+                'gog'     { Get-RegistryGames 'HKLM:\SOFTWARE\WOW6432Node\GOG.com\Games' 'gameName' 'path' 'gog' }
+                'xbox'    { Get-XboxGames @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue | Where-Object { $_.Root -match '^[A-Z]:\\$' } | ForEach-Object { $_.Root }) }
+                'ubisoft' { Get-RegistryGames 'HKLM:\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs' '' 'InstallDir' 'ubisoft' }
+                'ea'      { Get-RegistryGames 'HKLM:\SOFTWARE\WOW6432Node\EA Games' 'DisplayName' 'Install Dir' 'ea' }
+            }
+            $all += @($found | Where-Object { $_ -and (Test-Path -LiteralPath $_.Dir -PathType Container) })
+        } catch { }
+    }
+    $all
+}
+
+# ---- installed games ----------------------------------------------------------------------
+
+# Finds every game and its programs. $Entries are @{ Name; Dir; Source } from the folders and
+# launchers; a game in $Ignored is left out.
+# Returns @{ Games = @{ name = @(folder paths) }; Exes = @{ program name = @(game names) };
+#            Sources = @{ name = 'folder' / 'steam' / ... }; Missing = @(folders not found) }
+# Program names are without '.exe', as Windows names running processes. Hashtable keys ignore case.
+function New-GameCatalog($Entries, $Ignored, $Missing) {
+    $games = @{}; $exes = @{}; $sources = @{}
+    foreach ($e in $Entries) {
+        if ($Ignored -contains $e.Name) { continue }
+        $dir = ([string]$e.Dir).TrimEnd('\')
+        if ($games.ContainsKey($e.Name) -and $games[$e.Name] -contains $dir) { continue }
+        $names = @()
+        # Six levels down reaches e.g. Unreal games' Binaries\Win64 without walking every asset folder.
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Recurse -Depth 6 -File -Filter *.exe -ErrorAction SilentlyContinue)) {
+            # -Filter *.exe also matches e.g. '.exe_' through old 8.3 short names.
+            if ($f.Extension -ne '.exe') { continue }
+            if (Test-GameHelper $f.FullName.Substring($dir.Length + 1)) { continue }
+            $names += $f.BaseName
+        }
+        if (-not $names.Count) { continue }
+        if (-not $games.ContainsKey($e.Name)) { $games[$e.Name] = @(); $sources[$e.Name] = $e.Source }
+        $games[$e.Name] += $dir
+        foreach ($n in ($names | Sort-Object -Unique)) {
+            if (-not $exes.ContainsKey($n)) { $exes[$n] = @() }
+            if ($exes[$n] -notcontains $e.Name) { $exes[$n] += $e.Name }
+        }
+    }
+    @{ Games = $games; Exes = $exes; Sources = $sources; Missing = @($Missing) }
+}
+
+# Scans the games folders and the enabled launchers. Folder paths may use environment
+# variables (%USERPROFILE%).
+function Get-GameCatalog($Folders, $Launchers = @(), $Ignored = @()) {
+    $f = Get-FolderGames $Folders
+    New-GameCatalog (@($f.Entries) + @(Get-LauncherGames $Launchers)) $Ignored $f.Missing
+}
+
+# A cheap fingerprint of where games are: each game folder's name and last change, and the games
+# the launchers list. It changes when a game is installed, removed or renamed, or files are added
+# to or removed from a game folder's top level (where installers put the game's program), so the
+# logger can rescan then instead of waiting for its regular rescan.
+function Get-GameFoldersStamp($Folders, $Launchers = @()) {
     $parts = foreach ($raw in $Folders) {
         $root = [Environment]::ExpandEnvironmentVariables([string]$raw)
         if (-not $root -or -not (Test-Path -LiteralPath $root -PathType Container)) { "$raw|missing"; continue }
@@ -73,7 +234,8 @@ function Get-GameFoldersStamp($Folders) {
             $dir.FullName + '|' + $dir.LastWriteTimeUtc.Ticks
         }
     }
-    @($parts) -join "`n"
+    $launched = foreach ($e in @(Get-LauncherGames $Launchers)) { $e.Source + '|' + $e.Name + '|' + $e.Dir }
+    (@($parts) + @($launched | Sort-Object)) -join "`n"
 }
 
 # ---- running games ------------------------------------------------------------------------
@@ -212,19 +374,45 @@ function Format-GameSessionsCsv($Sessions) {
 
 # ---- dashboard ----------------------------------------------------------------------------
 
-# GET /api/games: {"folders":[{"path","found"}],"installed":[names],"playing":[names],
-#                  "sessions":[[game, start, end, hours, kWh], ...]} (times local, oldest first)
-function Format-GamesJson($Folders, $Catalog, $Sessions, $Playing) {
-    $folders = foreach ($f in $Folders) {
+# GET /api/games:
+#   {"folders":[{"path","full","found"}], "launchers":[{"id","name","enabled","games"}],
+#    "installed":[{"name","source"}], "ignored":[names], "playing":[names],
+#    "sessions":[[game, start, end, hours, kWh], ...]}  (times local, oldest first)
+# $Cfg needs GamesFolders, GameLaunchers and GamesIgnored.
+function Format-GamesJson($Cfg, $Catalog, $Sessions, $Playing) {
+    $folders = foreach ($f in $Cfg.GamesFolders) {
         $found = if ($Catalog.Missing -contains $f) { 'false' } else { 'true' }
-        '{"path":' + (ConvertTo-JsonString ([Environment]::ExpandEnvironmentVariables([string]$f))) + ',"found":' + $found + '}'
+        '{"path":' + (ConvertTo-JsonString $f) + ',"full":' + (ConvertTo-JsonString ([Environment]::ExpandEnvironmentVariables([string]$f))) + ',"found":' + $found + '}'
     }
-    $installed = foreach ($g in ($Catalog.Games.Keys | Sort-Object)) { ConvertTo-JsonString $g }
+    $launchers = foreach ($id in $GameLaunchers.Keys) {
+        $count = @($Catalog.Sources.Values | Where-Object { $_ -eq $id }).Count
+        $on = if ($Cfg.GameLaunchers -contains $id) { 'true' } else { 'false' }
+        '{"id":"' + $id + '","name":' + (ConvertTo-JsonString $GameLaunchers[$id]) + ',"enabled":' + $on + ',"games":' + $count + '}'
+    }
+    $installed = foreach ($g in ($Catalog.Games.Keys | Sort-Object)) {
+        '{"name":' + (ConvertTo-JsonString $g) + ',"source":"' + $Catalog.Sources[$g] + '"}'
+    }
+    $ignored = foreach ($g in $Cfg.GamesIgnored) { ConvertTo-JsonString $g }
     $playing = foreach ($g in $Playing) { if ($g) { ConvertTo-JsonString $g } }
     $rows = foreach ($s in (Get-CountedSessions $Sessions)) {
         '[' + (ConvertTo-JsonString $s.Game) + ',"' + $s.Start.ToString($GameJsonTimeFormat, $Inv) + '","' +
             $s.End.ToString($GameJsonTimeFormat, $Inv) + '",' + (Num ($s.Sec / 3600) 4) + ',' + (Num ($s.Wh / 1000) 5) + ']'
     }
-    '{"folders":[' + (@($folders) -join ',') + '],"installed":[' + (@($installed) -join ',') + '],"playing":[' +
-        (@($playing) -join ',') + '],"sessions":[' + (@($rows) -join ',') + ']}'
+    '{"folders":[' + (@($folders) -join ',') + '],"launchers":[' + (@($launchers) -join ',') + '],"installed":[' +
+        (@($installed) -join ',') + '],"ignored":[' + (@($ignored) -join ',') + '],"playing":[' + (@($playing) -join ',') +
+        '],"sessions":[' + (@($rows) -join ',') + ']}'
+}
+
+# Checks a list of game names sent from the dashboard (the games not to track).
+function ConvertTo-GameNameList($Items) {
+    $list = @()
+    foreach ($item in @($Items)) {
+        if ($null -eq $item) { continue }
+        $n = ([string]$item).Trim()
+        if ($n -eq '') { continue }
+        if ($n.Length -gt 260 -or $n -match '[\x00-\x1f]') { throw "'$n' is not a valid game name" }
+        if ($list -notcontains $n) { $list += $n }
+    }
+    if ($list.Count -gt 500) { throw 'too many games (500 at most)' }
+    $list
 }

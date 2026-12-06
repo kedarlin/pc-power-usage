@@ -13,5 +13,8 @@
   "BillCycleMonths": 1,
   "Budget": 0,
   "Co2KgPerKWh": 0,
-  "GamesFolders": []
+  "Theme": "auto",
+  "GameLaunchers": ["steam", "epic", "gog", "xbox", "ubisoft", "ea"],
+  "GamesFolders": [],
+  "GamesIgnored": []
 }

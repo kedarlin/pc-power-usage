@@ -79,9 +79,11 @@ $DefaultConfig = [ordered]@{
     BillCycleMonths = 1     # 1 = monthly bills, 2 = every two months
     Budget          = 0     # per bill period; 0 = no budget alerts
     Co2KgPerKWh     = 0     # grid emission factor; 0 = don't show CO2
+    Theme           = 'auto'  # dashboard colours: auto (follows Windows), sand, sage or midnight
 }
-# Prices is a price list (see core.ps1) and GamesFolders a list of folders (see games.ps1),
-# kept separately because they're not single values.
+$Themes = @('auto', 'sand', 'sage', 'midnight')
+# Prices is a price list (see core.ps1); GamesFolders, GameLaunchers and GamesIgnored are lists
+# (see games.ps1). They're kept separately because they're not single values.
 $NumericKeys = @('Port', 'SampleSeconds', 'CpuIdleWatts', 'CpuMaxWatts', 'OtherWatts', 'PsuEfficiency',
                  'MonitorWatts', 'IdleMinutes', 'BillCycleMonths', 'Budget', 'Co2KgPerKWh')
 $MaxCurrencyLength = 10
@@ -91,6 +93,8 @@ function Read-Config {
     foreach ($k in $DefaultConfig.Keys) { $cfg[$k] = $DefaultConfig[$k] }
     $cfg.Prices = @()
     $cfg.GamesFolders = @()
+    $cfg.GameLaunchers = @($GameLaunchers.Keys)   # every launcher, unless config.json says otherwise
+    $cfg.GamesIgnored = @()
     $json = $null
     if (Test-Path $ConfigPath) {
         try {
@@ -133,7 +137,21 @@ function Read-Config {
     if ($json -and $null -ne $json.GamesFolders) {
         $cfg.GamesFolders = @(@($json.GamesFolders) | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { $_.Trim() })
     }
+    if ($json -and $null -ne $json.GameLaunchers) {
+        $on = @(@($json.GameLaunchers) | ForEach-Object { ([string]$_).ToLowerInvariant() })
+        $cfg.GameLaunchers = @($GameLaunchers.Keys | Where-Object { $on -contains $_ })
+    }
+    if ($json -and $null -ne $json.GamesIgnored) {
+        try { $cfg.GamesIgnored = @(ConvertTo-GameNameList $json.GamesIgnored) } catch { Write-Log "config.json: GamesIgnored ignored, $_" }
+    }
+    $cfg.Theme = ([string]$cfg.Theme).ToLowerInvariant()
+    if ($Themes -notcontains $cfg.Theme) { $cfg.Theme = 'auto' }
     $cfg
+}
+
+# Everything that decides which games are tracked, to notice when it changes.
+function Get-GamesConfigKey($Cfg) {
+    ($Cfg.GamesFolders -join '|') + '#' + ($Cfg.GameLaunchers -join '|') + '#' + ($Cfg.GamesIgnored -join '|')
 }
 
 function Get-ConfigStamp {
@@ -163,7 +181,10 @@ function Write-Config($Cfg) {
         '  "BillCycleMonths": ' + $Cfg.BillCycleMonths + ','
         '  "Budget": ' + (JsonNum $Cfg.Budget) + ','
         '  "Co2KgPerKWh": ' + (JsonNum $Cfg.Co2KgPerKWh) + ','
-        '  "GamesFolders": [' + (@($Cfg.GamesFolders | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + ']'
+        '  "Theme": "' + $Cfg.Theme + '",'
+        '  "GamesFolders": [' + (@($Cfg.GamesFolders | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + '],'
+        '  "GameLaunchers": [' + (@($Cfg.GameLaunchers | ForEach-Object { '"' + $_ + '"' }) -join ', ') + '],'
+        '  "GamesIgnored": [' + (@($Cfg.GamesIgnored | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + ']'
         '}'
     )
     Write-FileSafely $ConfigPath (($lines -join "`r`n") + "`r`n")
@@ -317,7 +338,7 @@ $GameStamp   = $null
 # Rescans the games folders and logs what changed.
 function Update-GameCatalog {
     try {
-        $new = Get-GameCatalog $cfg.GamesFolders
+        $new = Get-GameCatalog $cfg.GamesFolders $cfg.GameLaunchers $cfg.GamesIgnored
         foreach ($f in $cfg.GamesFolders) {
             if ($new.Missing -contains $f) { Write-Problem "games:$f" "games folder not found: $f" }
             else { Clear-Problem "games:$f" "games folder found: $f" }
@@ -326,7 +347,7 @@ function Update-GameCatalog {
         $after  = @($new.Games.Keys | Sort-Object) -join ', '
         if ($after -ne $before) { Write-Log "games: $(if ($after) { $after } else { 'none found' })" }
         $script:GameCatalog = $new
-        $script:GameStamp = Get-GameFoldersStamp $cfg.GamesFolders
+        $script:GameStamp = Get-GameFoldersStamp $cfg.GamesFolders $cfg.GameLaunchers
         Clear-Problem 'games-scan' 'games folders readable again'
     } catch { Write-Problem 'games-scan' "could not scan the games folders: $_" }
 }
@@ -474,7 +495,7 @@ function Get-LiveJson {
               ',"currency":' + (ConvertTo-JsonString $cfg.Currency) +
               ',"prices":[' + (@($cfg.Prices | ForEach-Object { '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + '}' }) -join ',') + ']' +
               ',"billCycleStart":"' + $cfg.BillCycleStart + '","billCycleMonths":' + $cfg.BillCycleMonths +
-              ',"budget":' + (JsonNum $cfg.Budget) + ',"co2KgPerKWh":' + (JsonNum $cfg.Co2KgPerKWh) + '}'
+              ',"budget":' + (JsonNum $cfg.Budget) + ',"co2KgPerKWh":' + (JsonNum $cfg.Co2KgPerKWh) + ',"theme":"' + $cfg.Theme + '"}'
     $history = '{"t":' + (ConvertTo-JsonArray $histT 0) + ',"cpu":' + (ConvertTo-JsonArray $histCpu 1) +
                ',"gpu":' + (ConvertTo-JsonArray $histGpu 1) + ',"wall":' + (ConvertTo-JsonArray $histWall 1) + '}'
     # days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh]
@@ -517,7 +538,8 @@ function Get-NumberSetting($Value, [double]$Min, [double]$Max, [string]$Name) {
     $n
 }
 
-# POST /api/settings from the dashboard's Settings dialog.
+# POST /api/settings from the dashboard's Settings page. Only the settings sent are changed, so
+# a single switch (a theme, a launcher) can be saved on its own and take effect at once.
 #
 # "Localhost only" does not mean "only our page": any website open in the browser can send
 # requests to localhost. Two checks keep other sites from changing settings:
@@ -538,23 +560,42 @@ function Save-Settings($Context) {
         $reader.Close()
     } catch { Send-Error $Context 400 'could not read the settings sent'; return }
 
+    if ($null -eq $in) { Send-Error $Context 400 'no settings sent'; return }
+    $sent = @($in.PSObject.Properties | ForEach-Object { $_.Name })
     $new = $cfg.Clone()
     try {
-        $currency = [string]$in.currency
-        if ($currency.Length -gt $MaxCurrencyLength) { throw "currency is longer than $MaxCurrencyLength characters" }
-        if ($currency -match '[<>&"\\\x00-\x1f]') { throw 'currency can''t contain < > & " or \' }
-        $start = [string]$in.billCycleStart
-        if ($start -ne '' -and -not (Test-DateKey $start)) { throw "bill start date '$start' is not a valid date" }
-        $months = [string]$in.billCycleMonths
-        if ($months -ne '1' -and $months -ne '2') { throw 'bill period must be 1 or 2 months' }
-        $new.Prices          = @(ConvertTo-PriceList $in.prices)
-        $new.Currency        = $currency
-        $new.BillCycleStart  = $start
-        $new.BillCycleMonths = [int]$months
-        $new.Budget          = Get-NumberSetting $in.budget 0 1e9 'Budget'
-        $new.MonitorWatts    = Get-NumberSetting $in.monitorWatts 0 1000 'Monitor watts'
-        $new.IdleMinutes     = Get-NumberSetting $in.idleMinutes 1 1440 'Idle after (minutes)'
-        $new.Co2KgPerKWh     = Get-NumberSetting $in.co2KgPerKWh 0 5 'CO2 per kWh'
+        if ($sent -contains 'currency') {
+            $currency = [string]$in.currency
+            if ($currency.Length -gt $MaxCurrencyLength) { throw "currency is longer than $MaxCurrencyLength characters" }
+            if ($currency -match '[<>&"\\\x00-\x1f]') { throw 'currency can''t contain < > & " or \' }
+            $new.Currency = $currency
+        }
+        if ($sent -contains 'billCycleStart') {
+            $start = [string]$in.billCycleStart
+            if ($start -ne '' -and -not (Test-DateKey $start)) { throw "bill start date '$start' is not a valid date" }
+            $new.BillCycleStart = $start
+        }
+        if ($sent -contains 'billCycleMonths') {
+            $months = [string]$in.billCycleMonths
+            if ($months -ne '1' -and $months -ne '2') { throw 'bill period must be 1 or 2 months' }
+            $new.BillCycleMonths = [int]$months
+        }
+        if ($sent -contains 'prices')       { $new.Prices       = @(ConvertTo-PriceList $in.prices) }
+        if ($sent -contains 'budget')       { $new.Budget       = Get-NumberSetting $in.budget 0 1e9 'Budget' }
+        if ($sent -contains 'monitorWatts') { $new.MonitorWatts = Get-NumberSetting $in.monitorWatts 0 1000 'Monitor watts' }
+        if ($sent -contains 'idleMinutes')  { $new.IdleMinutes  = Get-NumberSetting $in.idleMinutes 1 1440 'Idle after (minutes)' }
+        if ($sent -contains 'co2KgPerKWh')  { $new.Co2KgPerKWh  = Get-NumberSetting $in.co2KgPerKWh 0 5 'CO2 per kWh' }
+        if ($sent -contains 'theme') {
+            if ($Themes -notcontains [string]$in.theme) { throw "theme must be one of: $($Themes -join ', ')" }
+            $new.Theme = [string]$in.theme
+        }
+        if ($sent -contains 'gamesFolders') { $new.GamesFolders = @(ConvertTo-FolderList $in.gamesFolders) }
+        if ($sent -contains 'gameLaunchers') {
+            $on = @(@($in.gameLaunchers) | ForEach-Object { [string]$_ })
+            foreach ($id in $on) { if (-not $GameLaunchers.Contains($id)) { throw "unknown launcher '$id'" } }
+            $new.GameLaunchers = @($GameLaunchers.Keys | Where-Object { $on -contains $_ })
+        }
+        if ($sent -contains 'gamesIgnored') { $new.GamesIgnored = @(ConvertTo-GameNameList $in.gamesIgnored) }
     } catch { Send-Error $Context 400 "$($_.Exception.Message)"; return }
 
     try { Write-Config $new } catch {
@@ -562,11 +603,44 @@ function Save-Settings($Context) {
         Send-Error $Context 500 'could not save config.json (is it open in another program?)'
         return
     }
+    $oldGames = Get-GamesConfigKey $cfg
     $script:cfg = Read-Config
     $script:cfgStamp = Get-ConfigStamp
-    Write-Log 'settings saved from the dashboard'
+    Write-Log "settings saved from the dashboard: $($sent -join ', ')"
+    # Rescan straight away, so the dashboard shows the new set of games in its next refresh.
+    if ((Get-GamesConfigKey $cfg) -ne $oldGames) { Update-GameCatalog }
     Invoke-BudgetCheck
     Send-Response $Context '{"ok":true}' 'application/json; charset=utf-8'
+}
+
+# ---- dashboard files ----------------------------------------------------------------------
+# The dashboard is plain files in web\ (no build step). Only those file types are served, and
+# only from inside web\.
+
+$WebDir = Join-Path $Root 'web'
+$WebTypes = @{
+    '.html' = 'text/html; charset=utf-8'; '.js' = 'text/javascript; charset=utf-8'; '.css' = 'text/css; charset=utf-8'
+    '.svg' = 'image/svg+xml'; '.png' = 'image/png'; '.ico' = 'image/x-icon'
+}
+
+function Send-WebFile($Context, [string]$UrlPath) {
+    $notFound = { Send-Response $Context 'Not found' 'text/plain; charset=utf-8' 404 }
+    try {
+        $rel = if ($UrlPath -eq '/') { 'index.html' } else { [Uri]::UnescapeDataString($UrlPath.TrimStart('/')).Replace('/', '\') }
+        $full = [IO.Path]::GetFullPath((Join-Path $WebDir $rel))
+    } catch { & $notFound; return }
+    $type = $WebTypes[[IO.Path]::GetExtension($full).ToLowerInvariant()]
+    if (-not $type -or -not $full.StartsWith($WebDir + '\', [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $full -PathType Leaf)) {
+        & $notFound; return
+    }
+    $bytes = [IO.File]::ReadAllBytes($full)
+    $res = $Context.Response
+    $res.StatusCode = 200
+    $res.ContentType = $type
+    $res.Headers['Cache-Control'] = 'no-cache'
+    $res.ContentLength64 = $bytes.Length
+    $res.OutputStream.Write($bytes, 0, $bytes.Length)
+    $res.Close()
 }
 
 function Invoke-Request($Context) {
@@ -574,15 +648,15 @@ function Invoke-Request($Context) {
         # Windows listens on every network adapter; answer only requests from this PC itself,
         # whatever the firewall allows.
         if (-not $Context.Request.IsLocal) { Send-Error $Context 403 'this dashboard is only available on this PC'; return }
-        switch ($Context.Request.Url.AbsolutePath) {
-            '/'             { Send-Response $Context ([IO.File]::ReadAllText((Join-Path $Root 'dashboard.html'))) 'text/html; charset=utf-8' }
+        $path = $Context.Request.Url.AbsolutePath
+        switch ($path) {
             '/api/live'     { Send-Response $Context (Get-LiveJson) 'application/json; charset=utf-8' }
             '/api/games'    {
                 $playing = if ($Live) { $Live.Playing } else { @() }
-                Send-Response $Context (Format-GamesJson $cfg.GamesFolders $GameCatalog $GameSessions $playing) 'application/json; charset=utf-8'
+                Send-Response $Context (Format-GamesJson $cfg $GameCatalog $GameSessions $playing) 'application/json; charset=utf-8'
             }
             '/api/settings' { Save-Settings $Context }
-            default         { Send-Response $Context 'Not found' 'text/plain; charset=utf-8' 404 }
+            default         { Send-WebFile $Context $path }
         }
     } catch {
         Write-Log "request failed: $_"
@@ -639,16 +713,16 @@ try {
             $stamp = Get-ConfigStamp
             $rescan = $nowUtc -ge $nextGameScanUtc
             if ($stamp -ne $cfgStamp) {
-                $oldFolders = $cfg.GamesFolders -join '|'
+                $oldGames = Get-GamesConfigKey $cfg
                 $cfg = Read-Config
                 $cfgStamp = $stamp
                 Write-Log 'config.json reloaded'
-                if (($cfg.GamesFolders -join '|') -ne $oldFolders) { $rescan = $true }
+                if ((Get-GamesConfigKey $cfg) -ne $oldGames) { $rescan = $true }
             }
-            # A new or removed game shows in the folders' fingerprint, so it's picked up within
-            # 30 s; the full rescan catches anything the fingerprint can't see.
-            if (-not $rescan -and $cfg.GamesFolders.Count) {
-                try { $rescan = (Get-GameFoldersStamp $cfg.GamesFolders) -ne $GameStamp } catch { }
+            # A new or removed game shows in the fingerprint, so it's picked up within 30 s; the
+            # full rescan catches anything the fingerprint can't see.
+            if (-not $rescan -and ($cfg.GamesFolders.Count -or $cfg.GameLaunchers.Count)) {
+                try { $rescan = (Get-GameFoldersStamp $cfg.GamesFolders $cfg.GameLaunchers) -ne $GameStamp } catch { }
             }
             if ($rescan) {
                 Update-GameCatalog
