@@ -44,9 +44,24 @@ const live = {
   hours: [[todayKey, 9, 0.4], [todayKey, 21, 0.6], ['2020-01-15', 9, 0.4]],
 };
 
+// [game, start, end, hours, kWh], oldest first; 'Old Game' has been deleted since.
+const iso = (d, hh, mm) => `${key(d)}T${pad(hh)}:${pad(mm)}:00`;
+const daysAgo = n => new Date(today.getFullYear(), today.getMonth(), today.getDate() - n);
+let gamesApi = {
+  folders: [{ path: 'C:\\Games', found: true }, { path: 'E:\\Games', found: false }],
+  installed: ['Racer', 'Ghost <b>', 'New Game'],
+  playing: [],
+  sessions: [
+    ['Old Game', '2020-01-15T20:00:00', '2020-01-15T22:00:00', 2, 0.5],
+    ['Racer', iso(today, 0, 10), iso(today, 1, 40), 1.5, 0.3],
+    ['Ghost <b>', iso(today, 2, 0), iso(today, 2, 30), 0.5, 0.25],
+  ],
+};
+
 let posted = null;
 const fakeFetch = async (url, opts = {}) => {
   if (url === '/api/live') return { ok: true, json: async () => structuredClone(live) };
+  if (url === '/api/games') return gamesApi ? { ok: true, json: async () => structuredClone(gamesApi) } : { ok: false, status: 404, json: async () => ({}) };
   if (url === '/api/settings') { posted = JSON.parse(opts.body); return { ok: true, json: async () => ({ ok: true }) }; }
   return { ok: false, status: 404, json: async () => ({}) };
 };
@@ -181,6 +196,74 @@ await test('save sends every setting; a typed price counts without pressing Add'
     budget: 500, idleMinutes: 10, monitorWatts: 30, co2KgPerKWh: 0.7,
   });
   assert.equal(E('settings').open, false);
+});
+
+// ---- games ----
+await test('live view says which game is running', () => {
+  run("data.now.playing = ['Racer']; view = 'live'; renderNow()");
+  assert.match(E('now-sub').textContent, /^playing Racer · /);
+  run('data.now.playing = []');
+});
+await test('games view loads its data and adds up each game', async () => {
+  run("view = 'games'");
+  await run('refresh()');
+  const t = run('gameTotals()');
+  assert.equal(JSON.stringify(t.map(g => g.name)), '["Old Game","Racer","Ghost <b>","New Game"]');
+  const racer = t.find(g => g.name === 'Racer');
+  assert.equal(racer.hours, 1.5);
+  assert.equal(racer.cost, 0.3 * 8);
+  assert.equal(racer.installed, true);
+  assert.equal(t.find(g => g.name === 'Old Game').installed, false);
+  assert.equal(t.find(g => g.name === 'New Game').sessions, 0);
+});
+await test('games table: deleted games keep their record, names are escaped', () => {
+  run('renderGames()');
+  const html = E('g-table').innerHTML;
+  assert.match(html, /Old Game<\/button><span class="badge">Uninstalled/);
+  assert.match(html, /Not played yet/);
+  assert.match(html, /Ghost &lt;b&gt;/);
+  assert.doesNotMatch(html, /Ghost <b>/);
+  assert.match(html, /<th>Cost<\/th>/);
+});
+await test('games tiles: this month, all time, electricity and its share', () => {
+  assert.equal(text('g-t2'), '2 h 0 m');
+  assert.match(E('g-t2-note').textContent, /2 sessions · most: Racer/);
+  assert.equal(text('g-t3'), '4 h 0 m');
+  assert.match(E('g-t3-note').textContent, /^3 games since/);
+  assert.equal(text('g-t4'), 'Rs 8.40');        // (0.5 + 0.3 + 0.25) kWh at Rs 8
+  assert.match(E('g-t4-note').textContent, /1\.05 kWh · 75% of all PC use since/);   // of 1.4 kWh logged
+  assert.equal(text('g-t1'), 'Nothing');
+  assert.match(E('g-t1-note').textContent, /^Last: Ghost <b>, Today 02:30/);
+});
+await test('sessions: newest first, filtered by game, all shown on request', () => {
+  assert.match(text('g-sessions'), /^Game Day Time Length kWh Cost Ghost &lt;b&gt;/);
+  run("gameSel = 'Racer'; renderGames()");
+  assert.equal(E('g-sess-title').textContent, 'Sessions: Racer');
+  assert.equal(E('g-sess-all').hidden, false);
+  assert.match(text('g-sessions'), /00:10 &ndash; 01:40 1 h 30 m 0\.300 Rs 2\.40/);
+  assert.match(E('g-table').innerHTML, /<tr class="sel">/);
+  run("gameSel = 'New Game'; renderGames()");
+  assert.match(text('g-sessions'), /No sessions of this game yet/);
+  run('gameSel = null; gamesApi = null');
+});
+await test('a running game shows as playing, its session as ongoing', () => {
+  run(`games.playing = ['Racer']; games.sessions[1][2] = '${iso(new Date(), new Date().getHours(), new Date().getMinutes())}'; renderGames()`);
+  assert.equal(text('g-t1'), 'Racer');
+  assert.match(E('g-t1-note').textContent, /^for 1 h 30 m, since 00:10/);
+  assert.match(E('g-table').innerHTML, /badge live/);
+  assert.match(text('g-sessions'), /00:10 &ndash; now/);
+});
+await test('no games folder set: says how to add one', () => {
+  run('games.folders = []; games.installed = []; games.sessions = []; games.playing = []; renderGames()');
+  assert.match(text('g-table'), /No games folder set yet/);
+  assert.match(text('g-sessions'), /No sessions yet/);
+});
+await test('logger started before game tracking: asks for a restart', async () => {
+  gamesApi = null;
+  run('games = null');
+  await run('refresh()');
+  assert.match(text('g-table'), /Restart the logger/);
+  run("view = 'live'");
 });
 
 console.log(`${passed} passed, ${process.exitCode ? 'some' : 0} failed`);

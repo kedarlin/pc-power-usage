@@ -29,6 +29,10 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\core.tests.ps1
 
+      - name: Game tracking tests
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\games.tests.ps1
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20

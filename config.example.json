@@ -12,5 +12,6 @@
   "BillCycleStart": "",
   "BillCycleMonths": 1,
   "Budget": 0,
-  "Co2KgPerKWh": 0
+  "Co2KgPerKWh": 0,
+  "GamesFolders": []
 }

@@ -221,6 +221,18 @@ dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
 .mini .mg i.f { background: transparent; box-shadow: inset 0 0 0 1px var(--grid); }
 .mini .mg i.p { visibility: hidden; }
 
+/* ---- Games ---- */
+.g-now { font-size: 20px; line-height: 1.3; margin: 6px 0 4px; overflow-wrap: anywhere; }
+.badge { display: inline-block; font-size: 11px; font-weight: 600; line-height: 1.6; padding: 0 7px; border-radius: 9px; margin-left: 6px; background: var(--cell); color: var(--text-2); vertical-align: 1px; white-space: nowrap; }
+.badge.live { background: color-mix(in srgb, var(--good) 16%, var(--surface)); color: var(--good); }
+.g-name { font: inherit; font-weight: 600; color: var(--text-1); padding: 0; border: none; background: none; text-align: left; cursor: pointer; }
+.g-name:hover { text-decoration: underline; }
+.g-played { display: flex; align-items: center; justify-content: flex-end; gap: 10px; white-space: nowrap; }
+.g-played i { display: inline-block; height: 6px; border-radius: 3px; background: var(--s-wall); }
+#g-table tr.sel td { background: var(--cell); }
+#g-table tr.off td { color: var(--muted); }
+#g-more { margin-top: 10px; }
+
 #story { max-width: 460px; }
 #story-img { display: block; width: auto; max-width: 100%; max-height: 62vh; margin: 12px auto 4px; border-radius: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3); }
 </style>
@@ -233,6 +245,7 @@ dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
       <div class="tabs" role="tablist" aria-label="View">
         <button type="button" role="tab" id="tab-live" aria-selected="true">Live</button>
         <button type="button" role="tab" id="tab-history" aria-selected="false">History</button>
+        <button type="button" role="tab" id="tab-games" aria-selected="false">Games</button>
       </div>
     </div>
     <div id="status" class="status"><span class="icon">&#8230;</span><span id="status-text">Connecting</span></div>
@@ -362,6 +375,32 @@ dialog h3 { font-size: 14px; font-weight: 600; margin: 20px 0 4px; }
         <div class="minis" id="h-minis"></div>
       </section>
     </div>
+  </div>
+
+  <div id="view-games" hidden>
+    <section class="tiles">
+      <div class="card"><div class="tile-label">Now playing</div><div class="tile-value g-now" id="g-t1">&ndash;</div><div class="tile-note" id="g-t1-note"></div></div>
+      <div class="card"><div class="tile-label" id="g-t2-label">This month</div><div class="tile-value" id="g-t2">&ndash;</div><div class="tile-note" id="g-t2-note"></div></div>
+      <div class="card"><div class="tile-label">All time</div><div class="tile-value" id="g-t3">&ndash;</div><div class="tile-note" id="g-t3-note"></div></div>
+      <div class="card"><div class="tile-label">Electricity for games</div><div class="tile-value" id="g-t4">&ndash;</div><div class="tile-note" id="g-t4-note"></div></div>
+    </section>
+
+    <section class="card">
+      <h2>Your games</h2>
+      <div class="sub">How long each game has been running, and the electricity the PC used meanwhile. Click a game to see its sessions.</div>
+      <div class="table-wrap"><table id="g-table"></table></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2 id="g-sess-title">Sessions</h2>
+        <button type="button" class="link" id="g-sess-all" hidden>Show all games</button>
+      </div>
+      <div class="table-wrap"><table id="g-sessions"></table></div>
+      <div id="g-more"></div>
+    </section>
+
+    <footer id="g-foot"></footer>
   </div>
 </main>
 
@@ -586,6 +625,7 @@ function currentPeriod() {
 // Only the visible view is drawn: charts measure their box, which is 0 wide while hidden.
 function render() {
   if (view === 'history') { renderHistory(); return; }
+  if (view === 'games') { renderGames(); return; }
   renderNow();
   renderBill();
   renderTiles();
@@ -602,6 +642,7 @@ function renderNow() {
   if (!n) { seg.innerHTML = ''; return; }
   $('now-wall').innerHTML = Math.round(n.wallW) + '<small>W</small>';
   const parts = ['CPU ' + Math.round(n.cpuUtil) + '% busy'];
+  if (n.playing && n.playing.length) parts.unshift('playing ' + n.playing.join(', '));
   if (!n.gpuOk) parts.push('GPU reading unavailable');
   if (n.idle) parts.push('idle for ' + fmtDur(n.idleSec / 3600));
   parts.push('updated ' + fmtTimeSec(n.t));
@@ -1552,6 +1593,194 @@ $('s-cancel').addEventListener('click', () => $('settings').close());
 $('settings-form').addEventListener('submit', saveSettings);
 $('s-currency').addEventListener('input', renderPriceRows);
 
+// ---------- Games ----------
+// /api/games: {folders: [{path, found}], installed: [names], playing: [names],
+//              sessions: [[game, start, end, hours, kWh]]}, oldest first. Times are local,
+// 'yyyy-MM-ddTHH:mm:ss'. A session counts on the day it started, and its cost uses that day's price.
+let games = null;          // last /api/games answer; null until loaded
+let gamesError = false;    // the running logger predates game tracking
+let gameSel = null;        // game whose sessions are listed; null = all games
+let gameShowAll = false;   // list every session, not just the latest
+const SESSIONS_SHOWN = 15;
+
+const sessCost = s => costOf(s[1].slice(0, 10), s[4]);
+function durHtml(hours) {
+  const mins = Math.round(hours * 60), h = Math.floor(mins / 60), m = mins % 60;
+  return h ? h.toLocaleString() + '<small>h</small> ' + m + '<small>m</small>' : m + '<small>m</small>';
+}
+// 'Today 21:40', 'Yesterday 21:40', '3 Dec', '3 Dec 2025'
+function fmtWhen(iso) {
+  const d = new Date(iso), now = new Date();
+  const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / DAY_MS);
+  if (days === 0) return 'Today ' + iso.slice(11, 16);
+  if (days === 1) return 'Yesterday ' + iso.slice(11, 16);
+  return fmtDay(d) + (d.getFullYear() !== now.getFullYear() ? ' ' + d.getFullYear() : '');
+}
+
+// One entry per game, played or installed: {name, hours, kwh, cost, sessions, last, installed,
+// playing}. Most played first; installed games not played yet come last.
+function gameTotals() {
+  const m = new Map();
+  const get = name => {
+    if (!m.has(name)) m.set(name, { name, hours: 0, kwh: 0, cost: 0, sessions: 0, last: null });
+    return m.get(name);
+  };
+  for (const name of games.installed) get(name);
+  for (const s of games.sessions) {
+    const t = get(s[0]);
+    t.hours += s[3]; t.kwh += s[4]; t.cost += sessCost(s) || 0; t.sessions++;
+    if (!t.last || s[2] > t.last) t.last = s[2];
+  }
+  const installed = new Set(games.installed), playing = new Set(games.playing);
+  const list = [...m.values()];
+  for (const t of list) { t.installed = installed.has(t.name); t.playing = playing.has(t.name); }
+  return list.sort((a, b) => b.hours - a.hours || a.name.localeCompare(b.name));
+}
+
+// The session a running game is in, if it has lasted long enough to be counted yet.
+function currentSession(name) {
+  for (let i = games.sessions.length - 1; i >= 0; i--) {
+    const s = games.sessions[i];
+    if (s[0] === name) return Date.now() - new Date(s[2]) < 3 * 60000 ? s : null;
+  }
+  return null;
+}
+
+function renderGames() {
+  const tiles = ['g-t1', 'g-t2', 'g-t3', 'g-t4'];
+  if (!games) {
+    for (const id of tiles) { $(id).innerHTML = '&ndash;'; $(id + '-note').textContent = ''; }
+    $('g-table').innerHTML = '<tr><td class="empty">' + (gamesError
+      ? 'Restart the logger to start tracking games: it was started before game tracking was added.'
+      : 'Loading&hellip;') + '</td></tr>';
+    $('g-sessions').innerHTML = ''; $('g-more').innerHTML = ''; $('g-foot').innerHTML = '';
+    return;
+  }
+  const list = gameTotals();
+  const played = list.filter(t => t.sessions);
+  const priced = hasPrice();
+  const now = new Date();
+
+  // Now playing
+  if (games.playing.length) {
+    $('g-t1').innerHTML = esc(games.playing.join(', '));
+    const cur = games.playing.length === 1 ? currentSession(games.playing[0]) : null;
+    $('g-t1-note').textContent = games.playing.length > 1 ? 'running together'
+      : cur ? 'for ' + fmtDur(cur[3]) + ', since ' + cur[1].slice(11, 16) : 'just started';
+  } else {
+    $('g-t1').innerHTML = 'Nothing';
+    const last = played.slice().sort((a, b) => (a.last < b.last ? 1 : -1))[0];
+    $('g-t1-note').textContent = last ? 'Last: ' + last.name + ', ' + fmtWhen(last.last) : '';
+  }
+
+  // This month
+  const monthKey = dateKey(now).slice(0, 7);
+  const month = games.sessions.filter(s => s[1].slice(0, 7) === monthKey);
+  const byGame = new Map();
+  for (const s of month) byGame.set(s[0], (byGame.get(s[0]) || 0) + s[3]);
+  const top = [...byGame].sort((a, b) => b[1] - a[1])[0];
+  $('g-t2-label').textContent = 'Played in ' + MONTHS_LONG[now.getMonth()];
+  $('g-t2').innerHTML = durHtml(month.reduce((a, s) => a + s[3], 0));
+  $('g-t2-note').textContent = month.length
+    ? month.length + (month.length === 1 ? ' session' : ' sessions') + ' · most: ' + top[0] : 'nothing yet';
+
+  // All time
+  const hours = played.reduce((a, t) => a + t.hours, 0);
+  $('g-t3').innerHTML = durHtml(hours);
+  $('g-t3-note').textContent = played.length
+    ? played.length + (played.length === 1 ? ' game' : ' games') + ' since ' + fmtWhen(games.sessions[0][1]) : 'since tracking began';
+
+  // Electricity, and its share of everything the PC used since the first game session
+  const kwh = played.reduce((a, t) => a + t.kwh, 0);
+  const cost = played.reduce((a, t) => a + t.cost, 0);
+  $('g-t4').innerHTML = priced ? esc(fmtMoney(cost)) : fmtKWh(kwh) + '<small>kWh</small>';
+  const notes = priced ? [fmtKWh(kwh) + ' kWh'] : [];
+  if (games.sessions.length) {
+    const from = games.sessions[0][1].slice(0, 10);
+    const pcKWh = data.days.reduce((a, r) => a + (r[0] >= from ? r[4] : 0), 0);
+    if (pcKWh > 0) notes.push(Math.min(100, Math.round(kwh / pcKWh * 100)) + '% of all PC use since');
+  }
+  $('g-t4-note').textContent = notes.join(' · ');
+
+  // Games table
+  if (!games.folders.length) {
+    $('g-table').innerHTML = '<tr><td class="empty">No games folder set yet. Add yours to <b>config.json</b>, e.g. ' +
+      '<code>"GamesFolders": ["D:\\\\Games"]</code>, and games show up here within a minute.</td></tr>';
+  } else if (!list.length) {
+    $('g-table').innerHTML = '<tr><td class="empty">No games found in ' + esc(games.folders.map(f => f.path).join(', ')) +
+      '. Each game should be in its own folder, with its program (.exe) inside.</td></tr>';
+  } else {
+    const maxH = Math.max(...list.map(t => t.hours)) || 1;
+    const dash = '&ndash;';
+    let s = '<tr><th>Game</th><th>Played</th><th>Sessions</th><th>Last played</th><th>kWh</th>' + (priced ? '<th>Cost</th>' : '') + '</tr>';
+    for (const t of list) {
+      const badge = t.playing ? '<span class="badge live">Playing</span>' : !t.installed ? '<span class="badge">Uninstalled</span>' : '';
+      const cls = [t.name === gameSel ? 'sel' : '', t.sessions ? '' : 'off'].join(' ').trim();
+      s += `<tr${cls ? ` class="${cls}"` : ''}><td><button type="button" class="g-name" data-game="${esc(t.name)}">${esc(t.name)}</button>${badge}</td>` +
+        `<td><div class="g-played">${t.sessions ? `<i style="width:${Math.max(2, Math.round(t.hours / maxH * 90))}px"></i>${fmtDur(t.hours)}` : 'Not played yet'}</div></td>` +
+        `<td>${t.sessions || dash}</td><td>${t.last ? fmtWhen(t.last) : dash}</td><td>${t.sessions ? fmtKWh(t.kwh) : dash}</td>` +
+        (priced ? `<td>${t.sessions ? esc(fmtMoney(t.cost)) : dash}</td>` : '') + '</tr>';
+    }
+    $('g-table').innerHTML = s;
+  }
+
+  renderGameSessions(priced);
+
+  const folders = games.folders.map(f => esc(f.path) + (f.found ? '' : ' <b>(not found)</b>')).join(', ');
+  $('g-foot').innerHTML = (folders ? 'Watching ' + folders + '. ' : '') +
+    'A game counts while any of its programs is running, minimized too. Sessions under a minute are left out, ' +
+    'and a session counts on the day it started. The electricity is what the whole PC used while the game ran; ' +
+    'when two games run at once each gets the time and they share the electricity. ' +
+    'A game&rsquo;s record stays when you delete it. To change folders, edit GamesFolders in config.json.';
+}
+
+function renderGameSessions(priced) {
+  let rows = games.sessions.slice().reverse();   // newest first
+  if (gameSel) rows = rows.filter(s => s[0] === gameSel);
+  $('g-sess-title').textContent = gameSel ? 'Sessions: ' + gameSel : 'Sessions';
+  $('g-sess-all').hidden = !gameSel;
+  if (!rows.length) {
+    $('g-sessions').innerHTML = '<tr><td class="empty">' + (gameSel ? 'No sessions of this game yet.'
+      : 'No sessions yet. Start a game: it shows up here once it has been running for a minute.') + '</td></tr>';
+    $('g-more').innerHTML = '';
+    return;
+  }
+  const thisYear = new Date().getFullYear();
+  const ongoing = new Set(games.playing.map(currentSession).filter(Boolean));
+  let s = '<tr>' + (gameSel ? '' : '<th>Game</th>') + '<th>Day</th><th>Time</th><th>Length</th><th>kWh</th>' + (priced ? '<th>Cost</th>' : '') + '</tr>';
+  for (const r of gameShowAll ? rows : rows.slice(0, SESSIONS_SHOWN)) {
+    const d = new Date(r[1]);
+    const day = DAYS[d.getDay()] + ' ' + fmtDay(d) + (d.getFullYear() !== thisYear ? ' ' + d.getFullYear() : '');
+    const end = ongoing.has(r) ? 'now' : r[2].slice(11, 16) + (r[2].slice(0, 10) !== r[1].slice(0, 10) ? ' (next day)' : '');
+    const c = sessCost(r);
+    s += '<tr>' + (gameSel ? '' : `<td>${esc(r[0])}</td>`) + `<td>${day}</td><td>${r[1].slice(11, 16)} &ndash; ${end}</td>` +
+      `<td>${fmtDur(r[3])}</td><td>${fmtKWh(r[4])}</td>` + (priced ? `<td>${c === null ? '&ndash;' : esc(fmtMoney(c))}</td>` : '') + '</tr>';
+  }
+  $('g-sessions').innerHTML = s;
+  $('g-more').innerHTML = rows.length > SESSIONS_SHOWN
+    ? `<button type="button" class="link">${gameShowAll ? 'Show fewer' : 'Show all ' + rows.length + ' sessions'}</button>` : '';
+}
+
+async function loadGames() {
+  try {
+    const r = await fetch('/api/games', { cache: 'no-store' });
+    if (r.status === 404) { games = null; gamesError = true; return; }
+    if (!r.ok) return;
+    games = await r.json();
+    gamesError = false;
+  } catch (e) { /* keep the last answer */ }
+}
+
+$('g-table').addEventListener('click', e => {
+  const b = e.target.closest('[data-game]');
+  if (!b) return;
+  gameSel = gameSel === b.dataset.game ? null : b.dataset.game;
+  gameShowAll = false;
+  renderGames();
+});
+$('g-sess-all').addEventListener('click', () => { gameSel = null; gameShowAll = false; renderGames(); });
+$('g-more').addEventListener('click', e => { if (e.target.closest('button')) { gameShowAll = !gameShowAll; renderGames(); } });
+
 // ---------- polling & status ----------
 function updateStatus() {
   const el = $('status');
@@ -1567,6 +1796,7 @@ async function refresh() {
     if (!r.ok) throw new Error('HTTP ' + r.status);
     data = await r.json();
     lastOk = Date.now();
+    if (view === 'games') await loadGames();
     render();
   } catch (e) { /* status shows it */ }
   updateStatus();
@@ -1578,18 +1808,22 @@ async function poll() {
 }
 
 // ---------- Live / History switch ----------
-// The URL remembers the view (#history), so it can be bookmarked and survives a reload.
-const hashView = () => window.location && window.location.hash === '#history' ? 'history' : 'live';
+// The URL remembers the view (#history, #games), so it can be bookmarked and survives a reload.
+const VIEWS = ['live', 'history', 'games'];
+const hashView = () => {
+  const h = window.location ? window.location.hash.slice(1) : '';
+  return VIEWS.includes(h) ? h : 'live';
+};
 function setView(v) {
   view = v;
-  $('view-live').hidden = v !== 'live';
-  $('view-history').hidden = v !== 'history';
-  $('tab-live').setAttribute('aria-selected', String(v === 'live'));
-  $('tab-history').setAttribute('aria-selected', String(v === 'history'));
+  for (const x of VIEWS) {
+    $('view-' + x).hidden = v !== x;
+    $('tab-' + x).setAttribute('aria-selected', String(v === x));
+  }
   if (data) render();
+  if (v === 'games' && !games) refresh();
 }
-$('tab-live').addEventListener('click', () => { window.location.hash = 'live'; });
-$('tab-history').addEventListener('click', () => { window.location.hash = 'history'; });
+for (const x of VIEWS) $('tab-' + x).addEventListener('click', () => { window.location.hash = x; });
 window.addEventListener('hashchange', () => setView(hashView()));
 $('h-prev').addEventListener('click', () => histMove(-1));
 $('h-next').addEventListener('click', () => histMove(1));
