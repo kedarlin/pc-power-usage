@@ -3,7 +3,9 @@
 A small Windows tool that estimates how much electricity your PC uses and what it costs,
 with a live dashboard in your browser at **http://localhost:47800/**.
 
-![The dashboard: live power draw, the electricity bill building up with a budget and idle cost, and daily totals](docs/dashboard.png)
+![The Overview page: live power draw, today and this month's bill, the last 30 minutes, recent games and daily totals](docs/dashboard.png)
+
+![The Games page: time played, electricity per game, sessions and every game found](docs/games.png)
 
 - Runs quietly in the background from logon, with no admin rights and nothing to install
   beyond what ships with Windows.
@@ -45,8 +47,11 @@ with a live dashboard in your browser at **http://localhost:47800/**.
 - **Notifications are local too.** Budget alerts are ordinary Windows notifications, shown by
   the logger itself.
 
-It's a handful of plain-text scripts, so you can check all of this yourself: there are no
-internet addresses anywhere in the code.
+It's a handful of plain-text scripts and one small JavaScript library (Preact, included in
+`web\vendor\`), so you can check all of this yourself. The only network calls are the dashboard
+asking the logger on your own PC for data (`/api/live`, `/api/games`, `/api/settings`). The only
+web addresses in the files are XML labels like `http://www.w3.org/2000/svg`, which name a file
+format and are never contacted.
 
 ## Requirements
 
