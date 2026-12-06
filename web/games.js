@@ -91,7 +91,7 @@ export function Games({ data, games }) {
           <div class="note">${lastPlayed ? 'Last: ' + lastPlayed.name + ', ' + fmtWhen(lastPlayed.last) : 'Start a game and it shows here within seconds'}</div>
           <${Rows} rows=${[
             ['Games tracked', list.filter(t => t.installed).length],
-            ['From', [...new Set(games.installed.map(g => SOURCE_NAMES[g.source] || g.source))].join(', ') || '–'],
+            games.installed.length > 0 && ['From', [...new Set(games.installed.map(g => SOURCE_NAMES[g.source] || g.source))].join(', ')],
           ]} />`}
       <//>
 
