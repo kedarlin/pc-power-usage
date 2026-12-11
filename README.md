@@ -67,11 +67,15 @@ window, tray icon and dashboard. Extract the desktop ZIP and open `PowerUsage.ex
 The desktop window uses the Microsoft Edge WebView2 Runtime.
 
 - **Launch at sign-in** is off on a fresh install. Turn it on to start monitoring in the
-  Windows tray when you sign in. An existing Startup shortcut is carried over to the desktop app.
-- Choose **Hide to tray** to keep monitoring with the dashboard hidden. Double-click the tray
-  icon to reopen it.
-- Close the window or choose **Exit and stop tracking** in the tray menu to save your totals
-  and stop monitoring. Turn off **Launch at sign-in** to keep it stopped the next time you sign in.
+  Windows tray when you sign in. If `install.ps1` already starts the logger from the same
+  folder at sign-in, that shortcut is carried over to the desktop app. A shortcut for another
+  copy is left alone.
+- **Closing the window keeps monitoring** in the Windows tray, and so does **Hide to tray**.
+  Double-click the tray icon to reopen the dashboard.
+- To stop, right-click the tray icon and choose **Exit and stop tracking**. It saves your totals
+  first. Turn off **Launch at sign-in** to keep it stopped the next time you sign in.
+- **It stays offline.** The window only opens the dashboard on this PC, and the WebView2
+  SmartScreen check, which would send page addresses to Microsoft, is turned off.
 
 To build the ZIP from source, run the command below with the .NET 10 SDK installed.
 It creates `dist\PC-Power-Usage-win-x64.zip`. After building, double-click `start.cmd`
@@ -83,9 +87,6 @@ beside the new executable to bring your settings and history with you.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1
 ```
 
-For the browser setup in the quick start below, use
-`powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1` as the launch command.
-
 ## Quick start
 
 ```powershell
@@ -94,7 +95,8 @@ cd pc-power-usage
 .\start.cmd
 ```
 
-(or double-click `start.cmd` in File Explorer). It runs `install.ps1`, which:
+(or double-click `start.cmd` in File Explorer). If you've built the
+[desktop app](#windows-desktop-app), it opens that. Otherwise it runs `install.ps1`, which:
 
 1. creates `config.json` from `config.example.json` if you don't have one yet,
 2. adds a shortcut to your Startup folder (`shell:startup`) so the logger starts at every logon,
@@ -427,7 +429,7 @@ last 30 seconds are lost. Older `daily.csv` files with only the first five colum
 | `core.ps1` | the calculations shared by the logger and the tests: prices, bill periods, CSV files, budget alerts |
 | `games.ps1` | game tracking, shared by the logger and the tests: finding games, spotting running ones, sessions |
 | `web\` | the dashboard (see below) |
-| `start.cmd` | the one command that starts everything (runs `install.ps1`) |
+| `start.cmd` | the one command that starts everything (the desktop app if it's built, otherwise `install.ps1`) |
 | `install.ps1` / `uninstall.ps1` | add/remove the Startup shortcut and start/stop the logger |
 | `config.example.json` | settings template (copied to `config.json` on install) |
 | `tests\` | tests for `core.ps1` and `games.ps1` (PowerShell) and the dashboard's logic (Node) |
