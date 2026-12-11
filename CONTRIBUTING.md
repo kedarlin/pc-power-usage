@@ -6,7 +6,7 @@ By taking part, you agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Ways to help
 
-- **Report a bug** with the [bug report form](https://github.com/kedarlin/pc-power-usage/issues/new?template=bug_report.yml). Paste the end of `data\logger.log`, after checking it for anything personal.
+- **Report a bug** with the [bug report form](https://github.com/kedarlin/pc-power-usage/issues/new?template=bug_report.yml). Paste the end of `%LocalAppData%\PC Power Usage\data\logger.log`, after checking it for anything personal.
 - **Suggest a feature** with the [feature request form](https://github.com/kedarlin/pc-power-usage/issues/new?template=feature_request.yml).
 - **Test pull requests on your PC.** Trying a change on different hardware and commenting with what you saw is very useful, especially for power readings and game detection.
 - **Write code or docs.** Look for issues labelled [`good first issue`](https://github.com/kedarlin/pc-power-usage/labels/good%20first%20issue) or [`help wanted`](https://github.com/kedarlin/pc-power-usage/labels/help%20wanted), or pick one of the [ideas for contributions](README.md#ideas-for-contributions). For anything bigger than a small fix, open an issue first so we can agree on the approach before you spend time on it.
@@ -33,13 +33,15 @@ your branch ──PR──► develop ──release PR (maintainer)──► mai
 
 ### Run the logger and the tests
 
-**Use a separate clone for development.** Your settings and history live next to the scripts (`config.json` and `data\`), so a second clone has its own and can't touch your real history. Only one logger runs at a time, so stop your everyday one first (see [Developing](README.md#developing)).
+**Keep your own history out of the way.** Your settings and history live in `%LocalAppData%\PC Power Usage\`. Set `PC_POWER_USAGE_DATA_DIR` in your terminal to use another folder while developing, so a test run can't touch them. Only one logger runs at a time, so stop your everyday one first (see [Developing](README.md#developing)).
 
 ```powershell
 git clone https://github.com/kedarlin/pc-power-usage.git
 cd pc-power-usage
 
-# Run the logger in a visible window, then open http://localhost:47800/
+# Use a separate folder for settings and history, then run the logger in a visible window
+# and open http://localhost:47800/
+$env:PC_POWER_USAGE_DATA_DIR = "$env:TEMP\pc-power-usage-dev"
 powershell -ExecutionPolicy Bypass -File .\logger.ps1
 
 # The tests
@@ -82,7 +84,7 @@ The app collects nothing and sends nothing. Please keep it that way:
 
 ### Your data comes first
 
-People keep months of history in `data\`. Changes must never lose or damage it:
+People keep months of history in `%LocalAppData%\PC Power Usage\data\`. Changes must never lose or damage it:
 
 - Save files through the existing safe-save helpers, so a crash can't leave a half-written file.
 - Files written by older versions must keep loading. Add a test with the old format when you change one.

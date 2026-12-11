@@ -19,21 +19,12 @@ $Root = $PSScriptRoot
 . (Join-Path $Root 'core.ps1')
 . (Join-Path $Root 'games.ps1')
 
-$DataDir    = Join-Path $Root 'data'
-$CsvPath    = Join-Path $DataDir 'daily.csv'
-$HourlyPath = Join-Path $DataDir 'hourly.csv'
-$GamesPath  = Join-Path $DataDir 'game-sessions.csv'
-$AlertsPath = Join-Path $DataDir 'alerts.txt'
-$LogPath    = Join-Path $DataDir 'logger.log'
-$OldLogPath = Join-Path $DataDir 'logger.old.log'
-$ConfigPath = Join-Path $Root 'config.json'
+$DataHome   = Get-DataHome   # settings and history; the file paths are set once it's ready below
 
 $HistoryMs        = 30 * 60 * 1000  # live history kept for the dashboard chart
 $SaveEverySeconds = 30              # most that is lost if the PC loses power
 $HourlyDaysSent   = 70              # hourly totals sent to the dashboard (covers a 2-month bill)
 $GameRescanMinutes = 30             # full rescan of the games folders; changes are noticed sooner
-
-New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
 function Write-Log([string]$Message) {
     try {
@@ -62,6 +53,35 @@ if (-not $createdNew) { exit }
 # uninstall.ps1 sets this to ask for a clean stop, so today's totals get saved first.
 $stopEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, 'Local\PowerUsageLoggerStop')
 [void]$stopEvent.Reset()
+
+# ---- data folder ----------------------------------------------------------------------------
+# Only now, as the one running copy, bring over settings and history from the app folder (where
+# older versions kept them). Nothing may write to the data folder before this, or a half-made
+# data\ would stop the real one being copied.
+
+$copied = @()
+$copyError = $null
+try { $copied = @(Copy-LegacyData $Root $DataHome) } catch { $copyError = $_ }
+# If the copy failed, keep using the old folder for now rather than starting an empty history.
+# The copy is tried again at the next start.
+if ($copyError) { $DataHome = $Root }
+
+$DataDir    = Join-Path $DataHome 'data'
+$CsvPath    = Join-Path $DataDir 'daily.csv'
+$HourlyPath = Join-Path $DataDir 'hourly.csv'
+$GamesPath  = Join-Path $DataDir 'game-sessions.csv'
+$AlertsPath = Join-Path $DataDir 'alerts.txt'
+$LogPath    = Join-Path $DataDir 'logger.log'
+$OldLogPath = Join-Path $DataDir 'logger.old.log'
+$ConfigPath = Join-Path $DataHome 'config.json'
+
+New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+if ($copied.Count) { Write-Log "copied $($copied -join ' and ') from $Root to $DataHome (the originals are still there)" }
+if ($copyError) { Write-Log "could not copy settings and history to $(Get-DataHome), using them where they are for now: $copyError" }
+
+# A first run starts from the example settings, so there's a config.json to edit.
+$ExampleConfig = Join-Path $Root 'config.example.json'
+if (-not (Test-Path $ConfigPath) -and (Test-Path $ExampleConfig)) { Copy-Item $ExampleConfig $ConfigPath }
 
 # ---- config -------------------------------------------------------------------------------
 

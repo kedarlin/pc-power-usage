@@ -121,6 +121,56 @@ $hback = ConvertFrom-HourlyCsv ($htext.Trim() -split "`r?`n")
 Check 'hourly.csv round trip' $hback.Rows['2026-11-15 09'] 120.5
 Check 'hourly.csv rejects hour 24' (ConvertFrom-HourlyCsv @('h', '2026-11-15,24,1')).Bad.Count 1
 
+# ---- data folder ----------------------------------------------------------------------------
+
+$saved = $env:PC_POWER_USAGE_DATA_DIR
+try {
+    $env:PC_POWER_USAGE_DATA_DIR = ''
+    Check 'data folder is in Local AppData' (Get-DataHome) (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PC Power Usage')
+    $env:PC_POWER_USAGE_DATA_DIR = 'C:\Temp\pcpu-test\..\pcpu-data'
+    Check 'PC_POWER_USAGE_DATA_DIR overrides the data folder' (Get-DataHome) 'C:\Temp\pcpu-data'
+} finally { $env:PC_POWER_USAGE_DATA_DIR = $saved }
+
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ('data-folder-test-' + [Guid]::NewGuid().ToString('N'))
+try {
+    $old = Join-Path $tmp 'app'
+    $new = Join-Path $tmp 'home'
+    New-Item -ItemType Directory -Force -Path (Join-Path $old 'data') | Out-Null
+    Set-Content (Join-Path $old 'config.json') '{ "Port": 47801 }'
+    Set-Content (Join-Path $old 'data\daily.csv') 'old history'
+    # The desktop app's browser profile may already be in the data folder: that must not stop the copy.
+    New-Item -ItemType Directory -Force -Path (Join-Path $new 'WebView2') | Out-Null
+
+    $copied = Copy-LegacyData $old $new
+    Check 'copies settings and history' ($copied -join ',') 'config.json,data'
+    Check 'history arrives' (Get-Content (Join-Path $new 'data\daily.csv')) 'old history'
+    Check 'settings arrive' (Get-Content (Join-Path $new 'config.json')) '{ "Port": 47801 }'
+    Check 'the originals stay' (Get-Content (Join-Path $old 'data\daily.csv')) 'old history'
+    Check 'no temporary copies are left' @(Get-ChildItem $new -Force -Filter '*.copying').Count 0
+
+    Set-Content (Join-Path $new 'data\daily.csv') 'newer history'
+    Set-Content (Join-Path $old 'data\daily.csv') 'stale history'
+    Check 'copies nothing a second time' @(Copy-LegacyData $old $new).Count 0
+    Check 'never overwrites history in the data folder' (Get-Content (Join-Path $new 'data\daily.csv')) 'newer history'
+
+    Remove-Item (Join-Path $new 'config.json')
+    Check 'copies only what is missing' ((Copy-LegacyData $old $new) -join ',') 'config.json'
+    Check 'history is still untouched' (Get-Content (Join-Path $new 'data\daily.csv')) 'newer history'
+
+    # A copy that was cut short (e.g. the PC lost power) is redone, not taken as finished.
+    $fresh = Join-Path $tmp 'fresh'
+    New-Item -ItemType Directory -Force -Path (Join-Path $fresh '.data.copying') | Out-Null
+    Set-Content (Join-Path $fresh '.data.copying\daily.csv') 'half'
+    Check 'redoes an interrupted copy' ((Copy-LegacyData $old $fresh) -join ',') 'config.json,data'
+    Check 'the redone copy is complete' (Get-Content (Join-Path $fresh 'data\daily.csv')) 'stale history'
+
+    Check 'nothing to copy from a new install' @(Copy-LegacyData (Join-Path $tmp 'nothing-here') (Join-Path $tmp 'home2')).Count 0
+    Check 'a new install gets no data folder yet' (Test-Path (Join-Path $tmp 'home2')) $false
+    Check 'copying a folder onto itself does nothing' @(Copy-LegacyData $old "$old\").Count 0
+} finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 # ---- result ---------------------------------------------------------------------------------
 
 Write-Host "$script:passed passed, $script:failed failed"
