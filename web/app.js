@@ -74,7 +74,7 @@ function App() {
   const Page = current.Page;
   return html`<div class="shell">
     <aside class="side">
-      <div class="brand"><div class="logo"><${Icon} name="bolt" size=${18} /></div><span>PC Power</span></div>
+      <div class="brand"><img class="logo" src="logo.ico" width="32" height="32" alt="" /><span>PC Power</span></div>
       <nav class="nav" aria-label="Pages">
         ${PAGES.map(p => html`<a href=${'#' + p.id} aria-current=${p.id === page ? 'page' : null}>
           <${Icon} name=${p.icon} />${p.name}

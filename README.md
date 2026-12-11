@@ -1,14 +1,13 @@
 # PC power usage logger
 
-A small Windows tool that estimates how much electricity your PC uses and what it costs,
-with a live dashboard in your browser at **http://localhost:47800/**.
+A Windows desktop app that estimates how much electricity your PC uses and what it costs.
+The app displays its live dashboard in a desktop window and can run from the notification area.
 
 ![The Overview page: live power draw, today and this month's bill, the last 30 minutes, recent games and daily totals](docs/dashboard.png)
 
 ![The Games page: time played, electricity per game, sessions and every game found](docs/games.png)
 
-- Runs quietly in the background from logon, with no admin rights and nothing to install
-  beyond what ships with Windows.
+- Runs quietly in the notification area when you enable **Launch at sign-in**.
 - A sidebar dashboard with five pages: **Overview**, **Bill & budget**, **Games**, **History**
   and **Settings**, in four colour themes (or automatic light/dark).
 - Shows live watts, a 30-minute chart, per-day and hour-of-day totals.
@@ -56,22 +55,30 @@ format and are never contacted.
 ## Requirements
 
 - Windows 10 or 11 with **Windows PowerShell 5.1** (built in)
+- **Microsoft Edge WebView2 Runtime** for the desktop window
 - An **NVIDIA GPU** for measured GPU power (optional: without `nvidia-smi` the GPU reads 0 W
   and everything else still works)
 
-## Quick start
+## Run the Windows app
+
+Extract the Windows x64 package to a folder you can write to and open `PowerUsage.exe`.
+To create the ZIP from source, install the .NET 10 SDK and run:
 
 ```powershell
-git clone https://github.com/kedarlin/pc-power-usage.git
-cd pc-power-usage
-.\start.cmd
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1
 ```
 
-(or double-click `start.cmd` in File Explorer). It runs `install.ps1`, which:
+The ZIP is written to `dist\PC-Power-Usage-win-x64.zip`. To run the build with settings
+and history from this checkout, double-click `start.cmd` after building. An existing Startup
+shortcut is upgraded to launch the desktop app. To carry your history into a separately
+extracted copy, exit the app and copy `config.json` and `data\` beside the executable.
 
-1. creates `config.json` from `config.example.json` if you don't have one yet,
-2. adds a shortcut to your Startup folder (`shell:startup`) so the logger starts at every logon,
-3. starts the logger now and opens the dashboard.
+- **Launch at sign-in** adds or removes the Windows Startup shortcut. It starts off on a new
+  installation. When enabled, the app starts monitoring in the notification area at sign-in.
+- **Hide to tray** hides the dashboard and keeps monitoring. Double-click the notification
+  icon to reopen the dashboard.
+- Close the desktop window or choose **Exit and stop tracking** from the tray menu to save
+  the current totals and stop monitoring. The sign-in preference still applies at the next logon.
 
 Then:
 
@@ -82,9 +89,11 @@ Then:
 - edit `config.json` for your hardware (see [Settings](#settings) and
   [Tuning it for your PC](#tuning-it-for-your-pc)). Changes are picked up within about 30 seconds.
 
-Running `start.cmd` again is harmless: a second copy of the logger exits straight away.
+Opening the app again brings up the existing dashboard window.
 
-To stop it and remove it from logon (your recorded data is kept):
+The browser-only launcher `install.ps1` remains available for users who want the
+dashboard at **http://localhost:47800/** in their browser. To stop that launcher and remove
+its sign-in shortcut, run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1

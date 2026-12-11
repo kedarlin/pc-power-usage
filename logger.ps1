@@ -8,7 +8,7 @@
   your budget, records how long each game in your games folders runs (games.ps1), and serves
   the live dashboard at http://localhost:<Port>/ (this PC only).
 
-  Started hidden at logon by the Startup shortcut that install.ps1 creates.
+  Started by the desktop app or by the browser-only install.ps1 launcher.
   Settings live in config.json; edits are picked up within ~30 seconds (except Port,
   which needs a restart). Most settings can also be changed from the dashboard.
 #>
