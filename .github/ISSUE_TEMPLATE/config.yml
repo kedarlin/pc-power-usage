@@ -1,0 +1,9 @@
+# Issues go through the forms, so every report has the details needed to look into it.
+blank_issues_enabled: false
+contact_links:
+  - name: My numbers look too high or too low
+    url: https://github.com/kedarlin/pc-power-usage#tuning-it-for-your-pc
+    about: The estimates depend on your PC's settings. The tuning guide shows how to match them to a power meter.
+  - name: Security problem
+    url: https://github.com/kedarlin/pc-power-usage/security/advisories/new
+    about: Please report security problems privately, not as an issue.

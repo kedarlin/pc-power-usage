@@ -1,0 +1,14 @@
+# Weekly pull requests for outdated GitHub Actions, grouped into one PR to keep the noise down.
+# They go into develop like every other change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    labels: [chore, dependencies]
+    assignees: [kedarlin]
+    groups:
+      actions:
+        patterns: ["*"]

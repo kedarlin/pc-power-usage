@@ -1,0 +1,77 @@
+name: Bug report
+description: Something isn't working as it should
+title: "Bug: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please search the existing issues first.
+        Numbers that look too high or too low usually need tuning rather than a fix: see [Tuning it for your PC](https://github.com/kedarlin/pc-power-usage#tuning-it-for-your-pc).
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What went wrong, and what did you expect instead?
+      placeholder: After I played a game for an hour, the Games page still showed 0 minutes for it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the logger
+        2. Open a game from Steam
+        3. Open the Games page
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release you downloaded, or the commit if you run it from a git checkout (`git log -1 --format=%h`).
+      placeholder: "1.0.0 or 597ffd7"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: windows
+    attributes:
+      label: Windows version
+      options:
+        - Windows 11
+        - Windows 10
+    validations:
+      required: true
+
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware involved
+      description: CPU, graphics card, and power meter if you compared against one. Model names are enough; please don't include serial numbers.
+      placeholder: Ryzen 7 5800X, NVIDIA RTX 3070
+    validations:
+      required: false
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        Paste the end of `data\logger.log` here, or drag the file in.
+        It can contain folder paths with your Windows user name and the names of your games: check before posting.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else?
+      description: Screenshots of the dashboard, your `config.json` settings (no personal details), other monitoring tools you run.
+    validations:
+      required: false

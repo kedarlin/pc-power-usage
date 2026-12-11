@@ -1,12 +1,23 @@
-# Runs on every push and pull request, on Windows with Windows PowerShell 5.1 (what users run).
+# Runs on every pull request and every push to develop and main, on Windows with Windows
+# PowerShell 5.1 (what users run). The branch rules require the "Build and test" job to pass.
 name: tests
 
 on:
-  push:
   pull_request:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    name: Build and test
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

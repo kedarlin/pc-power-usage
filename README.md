@@ -404,7 +404,10 @@ last 30 seconds are lost. Older `daily.csv` files with only the first five colum
 | `install.ps1` / `uninstall.ps1` | add/remove the Startup shortcut and start/stop the logger |
 | `config.example.json` | settings template (copied to `config.json` on install) |
 | `tests\` | tests for `core.ps1` and `games.ps1` (PowerShell) and the dashboard's logic (Node) |
-| `.github\workflows\tests.yml` | runs the tests on GitHub for every push and pull request |
+| `.github\workflows\tests.yml` | runs the tests on GitHub for every pull request and every push to `develop` and `main` |
+| `.github\workflows\pr-rules.yml` | checks every pull request has a label, an assignee and the right target branch |
+| `.github\` (other files) | the pull request template, issue forms, code owners, Dependabot and release-note settings |
+| `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md` | how to contribute, report security problems privately, and behave in the project |
 
 ### The dashboard (`web\`)
 
@@ -485,7 +488,7 @@ node tests\web.test.mjs                                             # the dashbo
 ```
 
 None of them needs anything installed beyond Windows PowerShell and Node. The dashboard tests import
-`web\lib.js` directly, which has no screen code, so no browser or running logger is needed. GitHub runs all three on every push and pull request, plus a check that every
+`web\lib.js` directly, which has no screen code, so no browser or running logger is needed. GitHub runs all three on every pull request and every push to `develop` and `main`, plus a check that every
 `.ps1` file parses and is plain ASCII.
 
 Things to keep in mind:
@@ -511,7 +514,19 @@ Things to keep in mind:
 - AMD / Intel GPU support
 - CSV / PDF export of a bill period from the dashboard
 
-Issues and pull requests are welcome.
+## Contributing
+
+Bug reports, ideas and pull requests are all welcome.
+
+- [Report a bug](https://github.com/kedarlin/pc-power-usage/issues/new?template=bug_report.yml)
+- [Suggest a feature](https://github.com/kedarlin/pc-power-usage/issues/new?template=feature_request.yml)
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Pull requests go into `develop`.
+- Please follow the [Code of Conduct](CODE_OF_CONDUCT.md)
+- Found a security problem? See [SECURITY.md](SECURITY.md) and report it privately
+
+## Support the project
+
+PC Power Usage is free and always will be. If it helps you keep your electricity bill in check and you'd like to help keep it going, you can [sponsor it on GitHub](https://github.com/sponsors/kedarlin). A star on the repo helps too: it makes the project easier for other people to find.
 
 ## License
 
