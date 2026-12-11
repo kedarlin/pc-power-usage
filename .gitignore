@@ -3,3 +3,9 @@ config.json
 
 # Your recorded usage and logs
 data/
+
+# Windows desktop build output
+desktop/bin/
+desktop/obj/
+dist/
+.desktop-build/

@@ -59,6 +59,33 @@ format and are never contacted.
 - An **NVIDIA GPU** for measured GPU power (optional: without `nvidia-smi` the GPU reads 0 W
   and everything else still works)
 
+## Windows desktop app
+
+PC Power Usage also has a Windows x64 desktop app with the same dashboard and logger.
+The app uses the custom logo from [`logos/image.png`](logos/image.png) for the executable,
+window, tray icon and dashboard. Extract the desktop ZIP and open `PowerUsage.exe`.
+The desktop window uses the Microsoft Edge WebView2 Runtime.
+
+- **Launch at sign-in** is off on a fresh install. Turn it on to start monitoring in the
+  Windows tray when you sign in. An existing Startup shortcut is carried over to the desktop app.
+- Choose **Hide to tray** to keep monitoring with the dashboard hidden. Double-click the tray
+  icon to reopen it.
+- Close the window or choose **Exit and stop tracking** in the tray menu to save your totals
+  and stop monitoring. Turn off **Launch at sign-in** to keep it stopped the next time you sign in.
+
+To build the ZIP from source, run the command below with the .NET 10 SDK installed.
+It creates `dist\PC-Power-Usage-win-x64.zip`. After building, double-click `start.cmd`
+to use the desktop app with your existing settings and history from this checkout.
+If you move to a separate extracted copy, exit the app and copy `config.json` and `data\`
+beside the new executable to bring your settings and history with you.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1
+```
+
+For the browser setup in the quick start below, use
+`powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1` as the launch command.
+
 ## Quick start
 
 ```powershell
