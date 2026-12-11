@@ -124,7 +124,10 @@ Releases are made by the maintainer:
 
 1. Open a PR from `develop` into `main`.
 2. In that PR, raise `<Version>` in `Directory.Build.props`. The **Version bump** check fails until it's higher than main's.
-3. Merge it, and publish the GitHub release.
+3. Merge it. The **Release** workflow runs the tests, builds the installer, portable zip and update packages, and attaches them to a draft release `v<version>` with notes grouped by PR label.
+4. On the [Releases page](https://github.com/kedarlin/pc-power-usage/releases), check the draft's notes, then click **Publish release**. Installed copies only see a release once it's published, through **Check for updates**.
+
+If the Release workflow fails, fix the cause and run it again from the Actions tab (Release → Run workflow, on `main`).
 
 ## License
 

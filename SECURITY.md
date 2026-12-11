@@ -26,6 +26,7 @@ PC Power Usage runs on your own PC, and some of its parts are sensitive:
 - **The dashboard can change settings**, which the logger writes to `config.json`.
 - **It starts at every sign-in** from a shortcut in your Startup folder, with no admin rights.
 - **It reads information about your PC**: Windows performance counters, the time since your last keyboard or mouse input, the NVIDIA driver's `nvidia-smi` tool, and the game lists that launchers keep on this PC (files and registry entries).
-- **It records your usage** in `data\` and keeps it on this PC only.
+- **It records your usage** in `%LocalAppData%\PC Power Usage\` and keeps it on this PC only.
+- **The desktop app updates itself** from this repository's GitHub releases, only when you choose **Check for updates**.
 
-Problems such as another program or a web page being able to read your data or change your settings through the dashboard, data leaving the PC, or the logger running something it shouldn't are all in scope.
+Problems such as another program or a web page being able to read your data or change your settings through the dashboard, data leaving the PC, an update being tampered with, or the logger running something it shouldn't are all in scope.
