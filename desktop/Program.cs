@@ -133,13 +133,13 @@ internal sealed class DesktopApp : ApplicationContext
             OpenWindow();
     }
 
-    // Where settings (config.json), history (data\) and the window's browser profile live: outside
-    // the app folder, so updating or reinstalling the app never touches them. Matches Get-DataHome
-    // in core.ps1. The installer puts the app in %LocalAppData%\PCPowerUsage, a different folder.
     // From Directory.Build.props, e.g. "1.0.0", or "1.0.0-pr.9.41" for a test build. .NET adds the
     // commit after a '+', which people don't need to see.
     internal static string Version => Application.ProductVersion.Split('+')[0];
 
+    // Where settings (config.json), history (data\) and the window's browser profile live: outside
+    // the app folder, so updating or reinstalling the app never touches them. Matches Get-DataHome
+    // in core.ps1. The installer puts the app in %LocalAppData%\PCPowerUsage, a different folder.
     internal static string DataHome =>
         Environment.GetEnvironmentVariable("PC_POWER_USAGE_DATA_DIR") is { Length: > 0 } custom
             ? Path.GetFullPath(custom)
