@@ -8,7 +8,7 @@ By taking part, you agree to follow our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 - **Report a bug** with the [bug report form](https://github.com/kedarlin/pc-power-usage/issues/new?template=bug_report.yml). Paste the end of `%LocalAppData%\PC Power Usage\data\logger.log`, after checking it for anything personal.
 - **Suggest a feature** with the [feature request form](https://github.com/kedarlin/pc-power-usage/issues/new?template=feature_request.yml).
-- **Test pull requests on your PC.** Trying a change on different hardware and commenting with what you saw is very useful, especially for power readings and game detection.
+- **Test pull requests on your PC.** Every pull request has a test build attached (see [Test builds](#test-builds)). Trying a change on different hardware and commenting with what you saw is very useful, especially for power readings and game detection.
 - **Write code or docs.** Look for issues labelled [`good first issue`](https://github.com/kedarlin/pc-power-usage/labels/good%20first%20issue) or [`help wanted`](https://github.com/kedarlin/pc-power-usage/labels/help%20wanted), or pick one of the [ideas for contributions](README.md#ideas-for-contributions). For anything bigger than a small fix, open an issue first so we can agree on the approach before you spend time on it.
 
 Found a security problem? Don't open a public issue: follow [SECURITY.md](SECURITY.md).
@@ -100,6 +100,16 @@ People keep months of history in `%LocalAppData%\PC Power Usage\data\`. Changes 
 - **Resolve every review conversation** before merging.
 - **Don't change the version number.** The maintainer sets it in the release PR, so parallel PRs don't conflict.
 
+### Test builds
+
+Every pull request gets a test build: the **Build and test** check publishes the desktop app as a portable folder.
+
+- **Where to find it:** a comment on the PR links to it (for PRs from branches in this repository). You can also open **Checks → Build and test → Summary → Artifacts**.
+- **To try it:** download the zip, unzip it and run `PowerUsage.exe`. You need to be signed in to GitHub to download it, and builds are kept for 14 days.
+- **Your data:** a test build uses your real settings and history. To try it without touching them, set `PC_POWER_USAGE_DATA_DIR` to another folder in a terminal and start `PowerUsage.exe` from there.
+
+A test build is for trying a change, not for everyday use: it doesn't update itself.
+
 ## Releases
 
 PC Power Usage uses [semantic versioning](https://semver.org): `MAJOR.MINOR.PATCH`.
@@ -110,7 +120,11 @@ PC Power Usage uses [semantic versioning](https://semver.org): `MAJOR.MINOR.PATC
 | New features, nothing breaks | Minor | 1.0.1 → 1.1.0 |
 | Breaks existing setups, settings or data files | Major | 1.1.0 → 2.0.0 |
 
-When enough has come together in `develop`, the maintainer opens a release PR from `develop` into `main` and publishes a GitHub release once it's merged.
+Releases are made by the maintainer:
+
+1. Open a PR from `develop` into `main`.
+2. In that PR, raise `<Version>` in `Directory.Build.props`. The **Version bump** check fails until it's higher than main's.
+3. Merge it, and publish the GitHub release.
 
 ## License
 

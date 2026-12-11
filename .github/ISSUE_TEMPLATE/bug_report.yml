@@ -33,7 +33,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: The release you downloaded, or the commit if you run it from a git checkout (`git log -1 --format=%h`).
+      description: Right-click the PC Power Usage icon in the tray: it's at the top of the menu. If you run it from a git checkout without the desktop app, give the commit (`git log -1 --format=%h`).
       placeholder: "1.0.0 or 597ffd7"
     validations:
       required: true
