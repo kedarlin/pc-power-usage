@@ -104,6 +104,8 @@ internal sealed class DesktopApp : ApplicationContext
         window.Controls.Add(status);
         window.Controls.Add(toolbar);
 
+        trayMenu.Items.Add(new ToolStripMenuItem($"{AppName} {Version}") { Enabled = false });
+        trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Open dashboard", null, (_, _) => OpenWindow());
         startupItem = new ToolStripMenuItem("Launch at sign-in", null, (_, _) => ToggleStartup());
         trayMenu.Items.Add(startupItem);
@@ -116,7 +118,7 @@ internal sealed class DesktopApp : ApplicationContext
         tray = new NotifyIcon
         {
             Icon = trayIcon ?? window.Icon,
-            Text = AppName,
+            Text = $"{AppName} {Version}",
             ContextMenuStrip = trayMenu,
             Visible = true
         };
@@ -130,6 +132,10 @@ internal sealed class DesktopApp : ApplicationContext
         if (!fromStartup)
             OpenWindow();
     }
+
+    // From Directory.Build.props, e.g. "1.0.0", or "1.0.0-pr.9.41" for a test build. .NET adds the
+    // commit after a '+', which people don't need to see.
+    internal static string Version => Application.ProductVersion.Split('+')[0];
 
     // Where settings (config.json), history (data\) and the window's browser profile live: outside
     // the app folder, so updating or reinstalling the app never touches them. Matches Get-DataHome

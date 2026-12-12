@@ -1,0 +1,10 @@
+<Project>
+  <!--
+    The app's version, for the desktop app, test builds and releases. Only the maintainer changes
+    it, in the release PR from develop into main: the "Version bump" check makes sure it goes up
+    (patch for fixes, minor for features, major for breaking changes). See CONTRIBUTING.md.
+  -->
+  <PropertyGroup>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>
