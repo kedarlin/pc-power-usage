@@ -3,15 +3,19 @@
 [![Latest release](https://img.shields.io/github/v/release/kedarlin/pc-power-usage)](https://github.com/kedarlin/pc-power-usage/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/kedarlin/pc-power-usage/total)](https://github.com/kedarlin/pc-power-usage/releases)
 
-A small Windows tool that estimates how much electricity your PC uses and what it costs,
-with a live dashboard in your browser at **http://localhost:47800/**.
+A small Windows app that estimates how much electricity your PC uses and what it costs, with
+a live dashboard in its own window, or in your browser at **http://localhost:47800/**.
+[Download it](#windows-desktop-app), or run the scripts straight from this repository
+([Quick start](#quick-start)).
 
-![The Overview page: live power draw, today and this month's bill, the last 30 minutes, recent games and daily totals](docs/dashboard.png)
+![The desktop app on the Overview page: live power draw, today and this bill period's cost, the last 30 minutes and recent games](docs/app.png)
 
-![The Games page: time played, electricity per game, sessions and every game found](docs/games.png)
+![The Games page: time played this month and in total, electricity per game and the latest sessions](docs/games.png)
 
-- Runs quietly in the background from logon, with no admin rights and nothing to install
-  beyond what ships with Windows.
+*Screenshots use made-up demo data.*
+
+- Runs quietly in the background from sign-in, in the Windows tray, with no admin rights.
+  The scripts on their own need nothing beyond what ships with Windows.
 - A sidebar dashboard with five pages: **Overview**, **Bill & budget**, **Games**, **History**
   and **Settings**, in four colour themes (or automatic light/dark).
 - Shows live watts, a 30-minute chart, per-day and hour-of-day totals.
@@ -157,6 +161,8 @@ The logger only runs while you're logged in.
 Open **Settings** in the sidebar. Everything here is optional. The **Bill & budget** page shows the
 result.
 
+![The Bill & budget page: the bill so far, the projection for the period and the budget](docs/bill.png)
+
 - **Price per kWh** (one "unit" on an electricity bill). If your tariff has slabs, use the
   rate of the **highest slab** your home reaches. The PC's units come on top of everything
   else in the house, so that's the rate they're actually charged at. Leave out fixed charges,
@@ -219,6 +225,8 @@ can see whether it's evening gaming, overnight downloads or the PC left on at wo
 
 Click **History** in the sidebar (or open **http://localhost:47800/#history**). The live page is
 **Overview**.
+
+![The History page: a calendar of every day, with month and year totals](docs/history.png)
 
 - **Month:** a calendar where each day shows its kWh and gets darker on heavier days, with
   totals for the month: energy used, hours on, hours idle and the busiest day. Click a day
