@@ -59,6 +59,7 @@ internal sealed class DesktopApp : ApplicationContext
     private bool allowClose;
     private bool exiting;
     private bool dashboardStarted;
+    private bool trayHintShown;
     private Process? loggerLaunch;
 
     public DesktopApp(string root, bool fromStartup, EventWaitHandle showWindow)
@@ -70,8 +71,10 @@ internal sealed class DesktopApp : ApplicationContext
             File.Copy(Path.Combine(root, "config.example.json"), config);
         dashboard = new Uri($"http://localhost:{ReadPort(config)}/");
 
-        // Preserve an existing sign-in preference and upgrade the old logger-only shortcut.
-        if (File.Exists(shortcutPath))
+        // Carry over the sign-in shortcut that install.ps1 made for this same folder, so it starts
+        // the app instead of the bare logger. A shortcut for any other copy is left alone: taking
+        // it over would quietly move future logging into this copy's data folder.
+        if (ReadStartupShortcut() is { } existing && IsLoggerShortcutForThisRoot(existing))
             SetStartup(true);
 
         window.Text = AppName;
@@ -81,20 +84,22 @@ internal sealed class DesktopApp : ApplicationContext
         window.StartPosition = FormStartPosition.CenterScreen;
         window.ClientSize = new Size(1180, 760);
         window.MinimumSize = new Size(640, 440);
-        window.FormClosing += async (_, e) =>
+        // Closing the window only hides it: tracking is the point of the app, so it keeps running
+        // in the tray. Stopping is a deliberate choice from the tray menu. Windows shutting down
+        // or signing out isn't held up.
+        window.FormClosing += (_, e) =>
         {
-            if (allowClose)
+            if (allowClose || e.CloseReason != CloseReason.UserClosing)
                 return;
             e.Cancel = true;
-            await Task.Yield();
-            await StopAndExitAsync();
+            HideToTray();
         };
 
         var toolbar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
         startupButton = new ToolStripButton();
         startupButton.Click += (_, _) => ToggleStartup();
         toolbar.Items.Add(startupButton);
-        toolbar.Items.Add("Hide to tray", null, (_, _) => window.Hide());
+        toolbar.Items.Add("Hide to tray", null, (_, _) => HideToTray());
         window.Controls.Add(browser);
         window.Controls.Add(status);
         window.Controls.Add(toolbar);
@@ -218,6 +223,9 @@ internal sealed class DesktopApp : ApplicationContext
                 return;
             }
             browser.CoreWebView2.Settings.AreDevToolsEnabled = false;
+            // SmartScreen would send page addresses to Microsoft. The window only ever shows the
+            // dashboard on this PC, so there's nothing to check and the app stays offline.
+            browser.CoreWebView2.Settings.IsReputationCheckingRequired = false;
             browser.CoreWebView2.NavigationStarting += (_, e) =>
             {
                 e.Cancel = !Uri.TryCreate(e.Uri, UriKind.Absolute, out var target)
@@ -237,9 +245,55 @@ internal sealed class DesktopApp : ApplicationContext
         }
     }
 
+    private void HideToTray()
+    {
+        window.Hide();
+        if (trayHintShown)
+            return;
+        trayHintShown = true;
+        tray.ShowBalloonTip(5000, AppName,
+            "Still tracking in the background. Double-click this icon to open the dashboard, or right-click it to stop.",
+            ToolTipIcon.Info);
+    }
+
+    private sealed record StartupShortcut(string TargetPath, string Arguments);
+
+    private StartupShortcut? ReadStartupShortcut()
+    {
+        if (!File.Exists(shortcutPath))
+            return null;
+        try
+        {
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", throwOnError: true)!)!;
+            dynamic shortcut = shell.CreateShortcut(shortcutPath);
+            return new StartupShortcut((string)shortcut.TargetPath ?? "", (string)shortcut.Arguments ?? "");
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // The shortcut install.ps1 makes: Windows PowerShell running logger.ps1 from this folder.
+    private bool IsLoggerShortcutForThisRoot(StartupShortcut shortcut) =>
+        Path.GetFileName(shortcut.TargetPath).Equals("powershell.exe", StringComparison.OrdinalIgnoreCase)
+        && shortcut.Arguments.Contains(Path.Combine(Path.TrimEndingDirectorySeparator(root), "logger.ps1"),
+            StringComparison.OrdinalIgnoreCase);
+
+    private bool IsAppShortcutForThisRoot(StartupShortcut shortcut) =>
+        shortcut.TargetPath.Length > 0
+        && string.Equals(Path.GetFullPath(shortcut.TargetPath), Application.ExecutablePath, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(shortcut.Arguments.Trim(), arguments, StringComparison.OrdinalIgnoreCase);
+
+    // On only when the shortcut starts this copy, so the toggle never claims or removes a
+    // shortcut that belongs to another copy or to the browser-only setup elsewhere.
+    private bool StartsThisCopyAtSignIn() =>
+        ReadStartupShortcut() is { } shortcut
+        && (IsAppShortcutForThisRoot(shortcut) || IsLoggerShortcutForThisRoot(shortcut));
+
     private void RefreshStartupControls()
     {
-        bool enabled = File.Exists(shortcutPath);
+        bool enabled = StartsThisCopyAtSignIn();
         startupItem.Checked = startupButton.Checked = enabled;
         startupButton.Text = enabled ? "Launch at sign-in (On)" : "Launch at sign-in (Off)";
     }
@@ -248,7 +302,7 @@ internal sealed class DesktopApp : ApplicationContext
     {
         try
         {
-            SetStartup(!File.Exists(shortcutPath));
+            SetStartup(!StartsThisCopyAtSignIn());
         }
         catch (Exception error)
         {
