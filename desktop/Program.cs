@@ -2,12 +2,28 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using Velopack;
+using Velopack.Sources;
 
 internal static class Program
 {
     [STAThread]
     private static void Main(string[] args)
     {
+        // Must run first: the installer and updater start the exe with special arguments, handled
+        // here before any window opens. Before an update or uninstall, the logger stops the clean
+        // way (saving today's totals): it runs from the app folder, which Windows won't let the
+        // updater replace or remove while it's in use. Uninstalling also removes the sign-in
+        // shortcut. Settings and history are elsewhere, so they're kept.
+        VelopackApp.Build()
+            .OnBeforeUpdateFastCallback(_ => DesktopApp.StopLoggerAsync().GetAwaiter().GetResult())
+            .OnBeforeUninstallFastCallback(_ =>
+            {
+                DesktopApp.StopLoggerAsync().GetAwaiter().GetResult();
+                DesktopApp.RemoveStartupShortcutFor(Application.ExecutablePath);
+            })
+            .Run();
+
         ApplicationConfiguration.Initialize();
         using var showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PowerUsageDesktopShow");
         using var instance = new Mutex(true, @"Local\PowerUsageDesktop", out bool firstInstance);
@@ -41,9 +57,10 @@ internal sealed class DesktopApp : ApplicationContext
     private const string AppName = "PC Power Usage";
     private const string LoggerMutex = @"Local\PowerUsageLogger";
     private const string LoggerStop = @"Local\PowerUsageLoggerStop";
-    private readonly string root;
-    private readonly string shortcutPath = Path.Combine(
+    private const string RepoUrl = "https://github.com/kedarlin/pc-power-usage";
+    private static readonly string shortcutPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Power Usage Logger.lnk");
+    private readonly string root;
     private readonly string arguments;
     private readonly Uri dashboard;
     private readonly Form window = new();
@@ -60,7 +77,9 @@ internal sealed class DesktopApp : ApplicationContext
     private bool exiting;
     private bool dashboardStarted;
     private bool trayHintShown;
+    private bool checkingForUpdates;
     private Process? loggerLaunch;
+    private readonly ToolStripMenuItem updatesItem;
 
     public DesktopApp(string root, bool fromStartup, EventWaitHandle showWindow)
     {
@@ -110,6 +129,8 @@ internal sealed class DesktopApp : ApplicationContext
         startupItem = new ToolStripMenuItem("Launch at sign-in", null, (_, _) => ToggleStartup());
         trayMenu.Items.Add(startupItem);
         trayMenu.Opening += (_, _) => RefreshStartupControls();
+        updatesItem = new ToolStripMenuItem("Check for updates", null, async (_, _) => await CheckForUpdatesAsync());
+        trayMenu.Items.Add(updatesItem);
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Exit and stop tracking", null, async (_, _) => await StopAndExitAsync());
         RefreshStartupControls();
@@ -276,7 +297,7 @@ internal sealed class DesktopApp : ApplicationContext
 
     private sealed record StartupShortcut(string TargetPath, string Arguments);
 
-    private StartupShortcut? ReadStartupShortcut()
+    private static StartupShortcut? ReadStartupShortcut()
     {
         if (!File.Exists(shortcutPath))
             return null;
@@ -369,32 +390,104 @@ internal sealed class DesktopApp : ApplicationContext
         if (exiting)
             return;
         exiting = true;
+        if (await StopLoggerAsync(loggerLaunch))
+        {
+            allowClose = true;
+            activationTimer.Stop();
+            tray.Visible = false;
+            window.Close();
+            ExitThread();
+            return;
+        }
+        exiting = false;
+        MessageBox.Show("The logger is still stopping. Try Exit again in a moment.", AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    // Asks the logger to stop the clean way (it saves today's totals first) and waits up to 10 s.
+    internal static async Task<bool> StopLoggerAsync(Process? launched = null)
+    {
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            if (EventWaitHandle.TryOpenExisting(LoggerStop, out var stop))
+            {
+                using (stop)
+                    stop.Set();
+            }
+            if (!LoggerIsRunning() && (launched is null || launched.HasExited))
+                return true;
+            await Task.Delay(100);
+        }
+        return false;
+    }
+
+    internal static void RemoveStartupShortcutFor(string executable)
+    {
         try
         {
-            for (int attempt = 0; attempt < 100; attempt++)
+            if (ReadStartupShortcut() is { } shortcut && shortcut.TargetPath.Length > 0
+                && string.Equals(Path.GetFullPath(shortcut.TargetPath), executable, StringComparison.OrdinalIgnoreCase))
+                File.Delete(shortcutPath);
+        }
+        catch (Exception) { }   // never block an uninstall over a shortcut
+    }
+
+    // Contacts GitHub only here, when the user asks: the app makes no other internet requests.
+    private async Task CheckForUpdatesAsync()
+    {
+        if (checkingForUpdates || exiting)
+            return;
+        checkingForUpdates = true;
+        updatesItem.Enabled = false;
+        bool loggerStopped = false;
+        try
+        {
+            var manager = new UpdateManager(new GithubSource(RepoUrl, null, false));
+            if (!manager.IsInstalled || manager.IsPortable)
             {
-                if (EventWaitHandle.TryOpenExisting(LoggerStop, out var stop))
-                {
-                    using (stop)
-                        stop.Set();
-                }
-                if (!LoggerIsRunning() && (loggerLaunch is null || loggerLaunch.HasExited))
-                {
-                    allowClose = true;
-                    activationTimer.Stop();
-                    tray.Visible = false;
-                    window.Close();
-                    ExitThread();
-                    return;
-                }
-                await Task.Delay(100);
+                if (MessageBox.Show("Updates work in the installed app. Open the Releases page to download the latest version?",
+                        AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    Process.Start(new ProcessStartInfo($"{RepoUrl}/releases/latest") { UseShellExecute = true });
+                return;
             }
-            throw new TimeoutException("The logger is still stopping. Try Exit again in a moment.");
+
+            var update = await manager.CheckForUpdatesAsync();
+            if (update is null)
+            {
+                MessageBox.Show($"You have the latest version ({Version}).", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string next = update.TargetFullRelease.Version.ToString();
+            if (MessageBox.Show($"Version {next} is available (you have {Version}). Install it now?\n\n" +
+                    "Tracking pauses for a moment while it updates, then the app starts again. Your settings and history are kept.",
+                    AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            tray.Text = $"{AppName}: downloading {next}";
+            await manager.DownloadUpdatesAsync(update);
+            loggerStopped = await StopLoggerAsync(loggerLaunch);
+            if (!loggerStopped)
+                throw new TimeoutException("The logger is still stopping. Try again in a moment.");
+            exiting = true;
+            tray.Visible = false;
+            manager.ApplyUpdatesAndRestart(update.TargetFullRelease);
         }
         catch (Exception error)
         {
             exiting = false;
-            MessageBox.Show(error.Message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            tray.Visible = true;
+            if (loggerStopped)
+                StartLogger();   // the update didn't go ahead, so keep tracking
+            MessageBox.Show(error is HttpRequestException
+                    ? "Couldn't check for updates. Check your internet connection."
+                    : $"Couldn't update: {error.Message}",
+                AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            checkingForUpdates = false;
+            updatesItem.Enabled = true;
+            if (!exiting)
+                tray.Text = $"{AppName} {Version}";
         }
     }
 
