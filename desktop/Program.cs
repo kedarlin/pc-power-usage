@@ -2,12 +2,28 @@ using System.Diagnostics;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
+using Velopack;
+using Velopack.Sources;
 
 internal static class Program
 {
     [STAThread]
     private static void Main(string[] args)
     {
+        // Must run first: the installer and updater start the exe with special arguments, handled
+        // here before any window opens. Before an update or uninstall, the logger stops the clean
+        // way (saving today's totals): it runs from the app folder, which Windows won't let the
+        // updater replace or remove while it's in use. Uninstalling also removes the sign-in
+        // shortcut. Settings and history are elsewhere, so they're kept.
+        VelopackApp.Build()
+            .OnBeforeUpdateFastCallback(_ => DesktopApp.StopLoggerAsync().GetAwaiter().GetResult())
+            .OnBeforeUninstallFastCallback(_ =>
+            {
+                DesktopApp.StopLoggerAsync().GetAwaiter().GetResult();
+                DesktopApp.RemoveStartupShortcutFor(Application.ExecutablePath);
+            })
+            .Run();
+
         ApplicationConfiguration.Initialize();
         using var showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\PowerUsageDesktopShow");
         using var instance = new Mutex(true, @"Local\PowerUsageDesktop", out bool firstInstance);
@@ -41,9 +57,10 @@ internal sealed class DesktopApp : ApplicationContext
     private const string AppName = "PC Power Usage";
     private const string LoggerMutex = @"Local\PowerUsageLogger";
     private const string LoggerStop = @"Local\PowerUsageLoggerStop";
-    private readonly string root;
-    private readonly string shortcutPath = Path.Combine(
+    private const string RepoUrl = "https://github.com/kedarlin/pc-power-usage";
+    private static readonly string shortcutPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.Startup), "Power Usage Logger.lnk");
+    private readonly string root;
     private readonly string arguments;
     private readonly Uri dashboard;
     private readonly Form window = new();
@@ -59,19 +76,24 @@ internal sealed class DesktopApp : ApplicationContext
     private bool allowClose;
     private bool exiting;
     private bool dashboardStarted;
+    private bool trayHintShown;
+    private bool checkingForUpdates;
     private Process? loggerLaunch;
+    private readonly ToolStripMenuItem updatesItem;
 
     public DesktopApp(string root, bool fromStartup, EventWaitHandle showWindow)
     {
         this.root = root;
         arguments = $"--startup --root \"{Path.TrimEndingDirectorySeparator(root)}\"";
-        string config = Path.Combine(root, "config.json");
-        if (!File.Exists(config))
-            File.Copy(Path.Combine(root, "config.example.json"), config);
-        dashboard = new Uri($"http://localhost:{ReadPort(config)}/");
+        // The logger creates config.json in the data folder on its first run, copying the one that
+        // older versions kept beside the scripts. The app only reads it: creating one here would
+        // stop the logger bringing over the user's own settings.
+        dashboard = new Uri($"http://localhost:{ReadPort(Path.Combine(DataHome, "config.json"), Path.Combine(root, "config.json"))}/");
 
-        // Preserve an existing sign-in preference and upgrade the old logger-only shortcut.
-        if (File.Exists(shortcutPath))
+        // Carry over the sign-in shortcut that install.ps1 made for this same folder, so it starts
+        // the app instead of the bare logger. A shortcut for any other copy is left alone: taking
+        // it over would quietly move future logging into this copy's data folder.
+        if (ReadStartupShortcut() is { } existing && IsLoggerShortcutForThisRoot(existing))
             SetStartup(true);
 
         window.Text = AppName;
@@ -81,28 +103,34 @@ internal sealed class DesktopApp : ApplicationContext
         window.StartPosition = FormStartPosition.CenterScreen;
         window.ClientSize = new Size(1180, 760);
         window.MinimumSize = new Size(640, 440);
-        window.FormClosing += async (_, e) =>
+        // Closing the window only hides it: tracking is the point of the app, so it keeps running
+        // in the tray. Stopping is a deliberate choice from the tray menu. Windows shutting down
+        // or signing out isn't held up.
+        window.FormClosing += (_, e) =>
         {
-            if (allowClose)
+            if (allowClose || e.CloseReason != CloseReason.UserClosing)
                 return;
             e.Cancel = true;
-            await Task.Yield();
-            await StopAndExitAsync();
+            HideToTray();
         };
 
         var toolbar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
         startupButton = new ToolStripButton();
         startupButton.Click += (_, _) => ToggleStartup();
         toolbar.Items.Add(startupButton);
-        toolbar.Items.Add("Hide to tray", null, (_, _) => window.Hide());
+        toolbar.Items.Add("Hide to tray", null, (_, _) => HideToTray());
         window.Controls.Add(browser);
         window.Controls.Add(status);
         window.Controls.Add(toolbar);
 
+        trayMenu.Items.Add(new ToolStripMenuItem($"{AppName} {Version}") { Enabled = false });
+        trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Open dashboard", null, (_, _) => OpenWindow());
         startupItem = new ToolStripMenuItem("Launch at sign-in", null, (_, _) => ToggleStartup());
         trayMenu.Items.Add(startupItem);
         trayMenu.Opening += (_, _) => RefreshStartupControls();
+        updatesItem = new ToolStripMenuItem("Check for updates", null, async (_, _) => await CheckForUpdatesAsync());
+        trayMenu.Items.Add(updatesItem);
         trayMenu.Items.Add(new ToolStripSeparator());
         trayMenu.Items.Add("Exit and stop tracking", null, async (_, _) => await StopAndExitAsync());
         RefreshStartupControls();
@@ -111,7 +139,7 @@ internal sealed class DesktopApp : ApplicationContext
         tray = new NotifyIcon
         {
             Icon = trayIcon ?? window.Icon,
-            Text = AppName,
+            Text = $"{AppName} {Version}",
             ContextMenuStrip = trayMenu,
             Visible = true
         };
@@ -126,13 +154,29 @@ internal sealed class DesktopApp : ApplicationContext
             OpenWindow();
     }
 
-    private static int ReadPort(string path)
+    // From Directory.Build.props, e.g. "1.0.0", or "1.0.0-pr.9.41" for a test build. .NET adds the
+    // commit after a '+', which people don't need to see.
+    internal static string Version => Application.ProductVersion.Split('+')[0];
+
+    // Where settings (config.json), history (data\) and the window's browser profile live: outside
+    // the app folder, so updating or reinstalling the app never touches them. Matches Get-DataHome
+    // in core.ps1. The installer puts the app in %LocalAppData%\PCPowerUsage, a different folder.
+    internal static string DataHome =>
+        Environment.GetEnvironmentVariable("PC_POWER_USAGE_DATA_DIR") is { Length: > 0 } custom
+            ? Path.GetFullPath(custom)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PC Power Usage");
+
+    private static int ReadPort(params string[] paths)
     {
-        try
+        foreach (string path in paths)
         {
-            using var config = JsonDocument.Parse(File.ReadAllText(path));
-            if (config.RootElement.ValueKind == JsonValueKind.Object)
+            try
             {
+                if (!File.Exists(path))
+                    continue;
+                using var config = JsonDocument.Parse(File.ReadAllText(path));
+                if (config.RootElement.ValueKind != JsonValueKind.Object)
+                    continue;
                 foreach (var property in config.RootElement.EnumerateObject())
                 {
                     if (property.Name.Equals("Port", StringComparison.OrdinalIgnoreCase)
@@ -141,8 +185,8 @@ internal sealed class DesktopApp : ApplicationContext
                         return port;
                 }
             }
+            catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException) { }
         }
-        catch (JsonException) { }
         return 47800;
     }
 
@@ -201,10 +245,10 @@ internal sealed class DesktopApp : ApplicationContext
                 return;
             }
             if (!ready)
-                throw new InvalidOperationException("The local dashboard did not respond. Check data\\logger.log for details.");
+                throw new InvalidOperationException(
+                    $"The local dashboard did not respond. Check {Path.Combine(DataHome, "data", "logger.log")} for details.");
 
-            string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PC Power Usage", "WebView2");
+            string profile = Path.Combine(DataHome, "WebView2");
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: profile);
             if (exiting || window.IsDisposed)
             {
@@ -218,6 +262,9 @@ internal sealed class DesktopApp : ApplicationContext
                 return;
             }
             browser.CoreWebView2.Settings.AreDevToolsEnabled = false;
+            // SmartScreen would send page addresses to Microsoft. The window only ever shows the
+            // dashboard on this PC, so there's nothing to check and the app stays offline.
+            browser.CoreWebView2.Settings.IsReputationCheckingRequired = false;
             browser.CoreWebView2.NavigationStarting += (_, e) =>
             {
                 e.Cancel = !Uri.TryCreate(e.Uri, UriKind.Absolute, out var target)
@@ -237,9 +284,55 @@ internal sealed class DesktopApp : ApplicationContext
         }
     }
 
+    private void HideToTray()
+    {
+        window.Hide();
+        if (trayHintShown)
+            return;
+        trayHintShown = true;
+        tray.ShowBalloonTip(5000, AppName,
+            "Still tracking in the background. Double-click this icon to open the dashboard, or right-click it to stop.",
+            ToolTipIcon.Info);
+    }
+
+    private sealed record StartupShortcut(string TargetPath, string Arguments);
+
+    private static StartupShortcut? ReadStartupShortcut()
+    {
+        if (!File.Exists(shortcutPath))
+            return null;
+        try
+        {
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell", throwOnError: true)!)!;
+            dynamic shortcut = shell.CreateShortcut(shortcutPath);
+            return new StartupShortcut((string)shortcut.TargetPath ?? "", (string)shortcut.Arguments ?? "");
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    // The shortcut install.ps1 makes: Windows PowerShell running logger.ps1 from this folder.
+    private bool IsLoggerShortcutForThisRoot(StartupShortcut shortcut) =>
+        Path.GetFileName(shortcut.TargetPath).Equals("powershell.exe", StringComparison.OrdinalIgnoreCase)
+        && shortcut.Arguments.Contains(Path.Combine(Path.TrimEndingDirectorySeparator(root), "logger.ps1"),
+            StringComparison.OrdinalIgnoreCase);
+
+    private bool IsAppShortcutForThisRoot(StartupShortcut shortcut) =>
+        shortcut.TargetPath.Length > 0
+        && string.Equals(Path.GetFullPath(shortcut.TargetPath), Application.ExecutablePath, StringComparison.OrdinalIgnoreCase)
+        && string.Equals(shortcut.Arguments.Trim(), arguments, StringComparison.OrdinalIgnoreCase);
+
+    // On only when the shortcut starts this copy, so the toggle never claims or removes a
+    // shortcut that belongs to another copy or to the browser-only setup elsewhere.
+    private bool StartsThisCopyAtSignIn() =>
+        ReadStartupShortcut() is { } shortcut
+        && (IsAppShortcutForThisRoot(shortcut) || IsLoggerShortcutForThisRoot(shortcut));
+
     private void RefreshStartupControls()
     {
-        bool enabled = File.Exists(shortcutPath);
+        bool enabled = StartsThisCopyAtSignIn();
         startupItem.Checked = startupButton.Checked = enabled;
         startupButton.Text = enabled ? "Launch at sign-in (On)" : "Launch at sign-in (Off)";
     }
@@ -248,7 +341,7 @@ internal sealed class DesktopApp : ApplicationContext
     {
         try
         {
-            SetStartup(!File.Exists(shortcutPath));
+            SetStartup(!StartsThisCopyAtSignIn());
         }
         catch (Exception error)
         {
@@ -297,32 +390,104 @@ internal sealed class DesktopApp : ApplicationContext
         if (exiting)
             return;
         exiting = true;
+        if (await StopLoggerAsync(loggerLaunch))
+        {
+            allowClose = true;
+            activationTimer.Stop();
+            tray.Visible = false;
+            window.Close();
+            ExitThread();
+            return;
+        }
+        exiting = false;
+        MessageBox.Show("The logger is still stopping. Try Exit again in a moment.", AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+    }
+
+    // Asks the logger to stop the clean way (it saves today's totals first) and waits up to 10 s.
+    internal static async Task<bool> StopLoggerAsync(Process? launched = null)
+    {
+        for (int attempt = 0; attempt < 100; attempt++)
+        {
+            if (EventWaitHandle.TryOpenExisting(LoggerStop, out var stop))
+            {
+                using (stop)
+                    stop.Set();
+            }
+            if (!LoggerIsRunning() && (launched is null || launched.HasExited))
+                return true;
+            await Task.Delay(100);
+        }
+        return false;
+    }
+
+    internal static void RemoveStartupShortcutFor(string executable)
+    {
         try
         {
-            for (int attempt = 0; attempt < 100; attempt++)
+            if (ReadStartupShortcut() is { } shortcut && shortcut.TargetPath.Length > 0
+                && string.Equals(Path.GetFullPath(shortcut.TargetPath), executable, StringComparison.OrdinalIgnoreCase))
+                File.Delete(shortcutPath);
+        }
+        catch (Exception) { }   // never block an uninstall over a shortcut
+    }
+
+    // Contacts GitHub only here, when the user asks: the app makes no other internet requests.
+    private async Task CheckForUpdatesAsync()
+    {
+        if (checkingForUpdates || exiting)
+            return;
+        checkingForUpdates = true;
+        updatesItem.Enabled = false;
+        bool loggerStopped = false;
+        try
+        {
+            var manager = new UpdateManager(new GithubSource(RepoUrl, null, false));
+            if (!manager.IsInstalled || manager.IsPortable)
             {
-                if (EventWaitHandle.TryOpenExisting(LoggerStop, out var stop))
-                {
-                    using (stop)
-                        stop.Set();
-                }
-                if (!LoggerIsRunning() && (loggerLaunch is null || loggerLaunch.HasExited))
-                {
-                    allowClose = true;
-                    activationTimer.Stop();
-                    tray.Visible = false;
-                    window.Close();
-                    ExitThread();
-                    return;
-                }
-                await Task.Delay(100);
+                if (MessageBox.Show("Updates work in the installed app. Open the Releases page to download the latest version?",
+                        AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    Process.Start(new ProcessStartInfo($"{RepoUrl}/releases/latest") { UseShellExecute = true });
+                return;
             }
-            throw new TimeoutException("The logger is still stopping. Try Exit again in a moment.");
+
+            var update = await manager.CheckForUpdatesAsync();
+            if (update is null)
+            {
+                MessageBox.Show($"You have the latest version ({Version}).", AppName, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            string next = update.TargetFullRelease.Version.ToString();
+            if (MessageBox.Show($"Version {next} is available (you have {Version}). Install it now?\n\n" +
+                    "Tracking pauses for a moment while it updates, then the app starts again. Your settings and history are kept.",
+                    AppName, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
+
+            tray.Text = $"{AppName}: downloading {next}";
+            await manager.DownloadUpdatesAsync(update);
+            loggerStopped = await StopLoggerAsync(loggerLaunch);
+            if (!loggerStopped)
+                throw new TimeoutException("The logger is still stopping. Try again in a moment.");
+            exiting = true;
+            tray.Visible = false;
+            manager.ApplyUpdatesAndRestart(update.TargetFullRelease);
         }
         catch (Exception error)
         {
             exiting = false;
-            MessageBox.Show(error.Message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            tray.Visible = true;
+            if (loggerStopped)
+                StartLogger();   // the update didn't go ahead, so keep tracking
+            MessageBox.Show(error is HttpRequestException
+                    ? "Couldn't check for updates. Check your internet connection."
+                    : $"Couldn't update: {error.Message}",
+                AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally
+        {
+            checkingForUpdates = false;
+            updatesItem.Enabled = true;
+            if (!exiting)
+                tray.Text = $"{AppName} {Version}";
         }
     }
 

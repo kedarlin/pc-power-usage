@@ -1,0 +1,23 @@
+# Groups the automatically generated release notes by pull request label.
+changelog:
+  exclude:
+    labels: [skip-changelog]
+  categories:
+    - title: Breaking changes
+      labels: [breaking]
+    - title: New features
+      labels: [feature]
+    - title: Hardware support
+      labels: [hardware-support]
+    - title: Fixes
+      labels: [fix]
+    - title: Faster and lighter
+      labels: [performance]
+    - title: Look and feel
+      labels: [ui]
+    - title: Documentation
+      labels: [docs]
+    - title: Maintenance
+      labels: [chore, dependencies]
+    - title: Other changes
+      labels: ["*"]

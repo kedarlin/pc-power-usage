@@ -1,0 +1,27 @@
+# Weekly pull requests for outdated GitHub Actions and NuGet packages, grouped to keep the noise down.
+# They go into develop like every other change.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    labels: [chore, dependencies]
+    assignees: [kedarlin]
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # The desktop app's NuGet packages (WebView2, Velopack).
+  - package-ecosystem: nuget
+    directory: /desktop
+    target-branch: develop
+    schedule:
+      interval: weekly
+    labels: [chore, dependencies]
+    assignees: [kedarlin]
+    groups:
+      nuget:
+        patterns: ["*"]
+        update-types: [minor, patch]

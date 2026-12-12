@@ -1,14 +1,21 @@
 # PC power usage logger
 
-A small Windows tool that estimates how much electricity your PC uses and what it costs,
-with a live dashboard in your browser at **http://localhost:47800/**.
+[![Latest release](https://img.shields.io/github/v/release/kedarlin/pc-power-usage)](https://github.com/kedarlin/pc-power-usage/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/kedarlin/pc-power-usage/total)](https://github.com/kedarlin/pc-power-usage/releases)
 
-![The Overview page: live power draw, today and this month's bill, the last 30 minutes, recent games and daily totals](docs/dashboard.png)
+A small Windows app that estimates how much electricity your PC uses and what it costs, with
+a live dashboard in its own window, or in your browser at **http://localhost:47800/**.
+[Download it](#windows-desktop-app), or run the scripts straight from this repository
+([Quick start](#quick-start)).
 
-![The Games page: time played, electricity per game, sessions and every game found](docs/games.png)
+![The desktop app on the Overview page: live power draw, today and this bill period's cost, the last 30 minutes and recent games](docs/app.png)
 
-- Runs quietly in the background from logon, with no admin rights and nothing to install
-  beyond what ships with Windows.
+![The Games page: time played this month and in total, electricity per game and the latest sessions](docs/games.png)
+
+*Screenshots use made-up demo data.*
+
+- Runs quietly in the background from sign-in, in the Windows tray, with no admin rights.
+  The scripts on their own need nothing beyond what ships with Windows.
 - A sidebar dashboard with five pages: **Overview**, **Bill & budget**, **Games**, **History**
   and **Settings**, in four colour themes (or automatic light/dark).
 - Shows live watts, a 30-minute chart, per-day and hour-of-day totals.
@@ -30,11 +37,15 @@ with a live dashboard in your browser at **http://localhost:47800/**.
 ## Privacy: fully offline
 
 - **Nothing leaves your PC.** The logger makes no internet connections: no accounts,
-  no telemetry or analytics, no update checks. It works the same with the network unplugged.
+  no telemetry or analytics, no automatic update checks. It works the same with the network
+  unplugged.
+- **The one exception is yours to trigger:** **Check for updates** in the desktop app's tray
+  menu asks GitHub for the latest release, only when you click it.
 - **The dashboard loads nothing from outside.** No web fonts, CDNs or tracking scripts. The
   page only talks to the logger on your own machine.
-- **Your data stays in this folder**: `data\` (totals and log) and `config.json` (your
-  settings and prices). Both are git-ignored, so they can't be committed or pushed by accident.
+- **Your data stays on this PC** in `%LocalAppData%\PC Power Usage\`: `data\` (totals and log)
+  and `config.json` (your settings and prices). It's outside the app and the git checkout, so
+  updates can't touch it and it can't be committed or pushed by accident.
 - **No admin rights or drivers.** It reads Windows' own performance counters, the time since
   your last keyboard/mouse input, and the NVIDIA driver's `nvidia-smi` tool. Nothing is
   installed at system level.
@@ -61,30 +72,54 @@ format and are never contacted.
 
 ## Windows desktop app
 
-PC Power Usage also has a Windows x64 desktop app with the same dashboard and logger.
-The app uses the custom logo from [`logos/image.png`](logos/image.png) for the executable,
-window, tray icon and dashboard. Extract the desktop ZIP and open `PowerUsage.exe`.
-The desktop window uses the Microsoft Edge WebView2 Runtime.
+The easiest way to use PC Power Usage: the same dashboard and logger in a window of its own,
+with a tray icon, no PowerShell needed.
+
+1. Go to the [latest release](https://github.com/kedarlin/pc-power-usage/releases/latest) and
+   download **`PCPowerUsage-win-Setup.exe`**. Prefer not to install? Download
+   **`PCPowerUsage-win-Portable.zip`**, unzip it anywhere and run **`PowerUsage.exe`**.
+2. Windows may say "Windows protected your PC", because the installer isn't signed yet. Click
+   **More info**, then **Run anyway**.
+3. The dashboard opens. Turn on **Launch at sign-in** to keep tracking from every sign-in.
+
+It's for Windows 10 and 11, 64-bit. The window uses the Microsoft Edge WebView2 Runtime, which
+Windows already has.
+
+- **Updates:** right-click the tray icon and choose **Check for updates**. If there's a newer
+  version it asks before installing, pauses tracking for a moment and starts again. The
+  portable zip doesn't update itself: download the new one instead.
+- **Your settings and history are kept** in `%LocalAppData%\PC Power Usage\` (see
+  [Your data](#your-data)), so updating, reinstalling or uninstalling never touches them.
+  Already using the browser setup below? The app picks up the same settings and history.
+- **Uninstall** from Windows Settings > Apps. It stops tracking and removes the sign-in
+  shortcut. Your settings and history stay until you delete that folder yourself.
 
 - **Launch at sign-in** is off on a fresh install. Turn it on to start monitoring in the
-  Windows tray when you sign in. An existing Startup shortcut is carried over to the desktop app.
-- Choose **Hide to tray** to keep monitoring with the dashboard hidden. Double-click the tray
-  icon to reopen it.
-- Close the window or choose **Exit and stop tracking** in the tray menu to save your totals
-  and stop monitoring. Turn off **Launch at sign-in** to keep it stopped the next time you sign in.
+  Windows tray when you sign in. If `install.ps1` already starts the logger from the same
+  folder at sign-in, that shortcut is carried over to the desktop app. A shortcut for another
+  copy is left alone.
+- **Closing the window keeps monitoring** in the Windows tray, and so does **Hide to tray**.
+  Double-click the tray icon to reopen the dashboard.
+- To stop, right-click the tray icon and choose **Exit and stop tracking**. It saves your totals
+  first. Turn off **Launch at sign-in** to keep it stopped the next time you sign in.
+- **It stays offline.** The window only opens the dashboard on this PC, and the WebView2
+  SmartScreen check, which would send page addresses to Microsoft, is turned off.
 
-To build the ZIP from source, run the command below with the .NET 10 SDK installed.
+### Building it yourself
+
+To build a portable ZIP from source, run the command below with the .NET 10 SDK installed.
 It creates `dist\PC-Power-Usage-win-x64.zip`. After building, double-click `start.cmd`
-to use the desktop app with your existing settings and history from this checkout.
-If you move to a separate extracted copy, exit the app and copy `config.json` and `data\`
-beside the new executable to bring your settings and history with you.
+to use the desktop app. Every copy of the app, and the browser setup, uses the same settings
+and history in `%LocalAppData%\PC Power Usage\` (see [Your data](#your-data)).
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1
 ```
 
-For the browser setup in the quick start below, use
-`powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1` as the launch command.
+`build\publish.ps1` builds the installer, portable zip and update packages into
+`artifacts\releases\`. That's for trying a release build locally: real releases are built and
+uploaded by the Release workflow when a release PR merges into `main` (see
+[CONTRIBUTING.md](CONTRIBUTING.md#releases)).
 
 ## Quick start
 
@@ -94,9 +129,11 @@ cd pc-power-usage
 .\start.cmd
 ```
 
-(or double-click `start.cmd` in File Explorer). It runs `install.ps1`, which:
+(or double-click `start.cmd` in File Explorer). If you've built the
+[desktop app](#windows-desktop-app), it opens that. Otherwise it runs `install.ps1`, which:
 
-1. creates `config.json` from `config.example.json` if you don't have one yet,
+1. creates your settings in `%LocalAppData%\PC Power Usage\config.json` from `config.example.json`
+   on the first run (see [Your data](#your-data)),
 2. adds a shortcut to your Startup folder (`shell:startup`) so the logger starts at every logon,
 3. starts the logger now and opens the dashboard.
 
@@ -123,6 +160,8 @@ The logger only runs while you're logged in.
 
 Open **Settings** in the sidebar. Everything here is optional. The **Bill & budget** page shows the
 result.
+
+![The Bill & budget page: the bill so far, the projection for the period and the budget](docs/bill.png)
 
 - **Price per kWh** (one "unit" on an electricity bill). If your tariff has slabs, use the
   rate of the **highest slab** your home reaches. The PC's units come on top of everything
@@ -186,6 +225,8 @@ can see whether it's evening gaming, overnight downloads or the PC left on at wo
 
 Click **History** in the sidebar (or open **http://localhost:47800/#history**). The live page is
 **Overview**.
+
+![The History page: a calendar of every day, with month and year totals](docs/history.png)
 
 - **Month:** a calendar where each day shows its kWh and gets darker on heavier days, with
   totals for the month: energy used, hours on, hours idle and the busiest day. Click a day
@@ -263,7 +304,8 @@ before you set this up can't be recovered: Windows doesn't record how long progr
 
 ## Settings
 
-Your settings live in `config.json`, which is git-ignored so your local values never get
+Your settings live in `%LocalAppData%\PC Power Usage\config.json` (paste that into File Explorer's
+address bar to open the folder), outside the git checkout so your local values never get
 committed. `config.example.json` is the template, with the defaults below. Any missing key
 falls back to its default.
 
@@ -399,7 +441,17 @@ asleep isn't counted.
 
 ## Your data
 
-Everything stays on your PC in `data\` (git-ignored):
+Everything stays on your PC in `%LocalAppData%\PC Power Usage\`: your settings in `config.json`,
+and your history in `data\`. It's kept apart from the app, so updating, reinstalling or deleting
+the app or this checkout never touches it.
+
+**Moving from an older version:** older versions kept `config.json` and `data\` next to the
+scripts. The first time the new logger starts, it copies them into the new folder and writes
+"copied config.json and data" to `data\logger.log`. It never overwrites anything already there,
+and it leaves the originals where they were, so you can delete them yourself once you've checked
+the dashboard.
+
+The folder holds:
 
 | File | What it is |
 |---|---|
@@ -427,11 +479,18 @@ last 30 seconds are lost. Older `daily.csv` files with only the first five colum
 | `core.ps1` | the calculations shared by the logger and the tests: prices, bill periods, CSV files, budget alerts |
 | `games.ps1` | game tracking, shared by the logger and the tests: finding games, spotting running ones, sessions |
 | `web\` | the dashboard (see below) |
-| `start.cmd` | the one command that starts everything (runs `install.ps1`) |
+| `start.cmd` | the one command that starts everything (the desktop app if it's built, otherwise `install.ps1`) |
 | `install.ps1` / `uninstall.ps1` | add/remove the Startup shortcut and start/stop the logger |
+| `desktop\` | the Windows desktop app (C#, WebView2): window, tray icon, sign-in shortcut, updates |
+| `Directory.Build.props` | the app's version number |
+| `build-desktop.ps1` / `build\publish.ps1` | build the portable ZIP / the installer and release packages |
 | `config.example.json` | settings template (copied to `config.json` on install) |
 | `tests\` | tests for `core.ps1` and `games.ps1` (PowerShell) and the dashboard's logic (Node) |
-| `.github\workflows\tests.yml` | runs the tests on GitHub for every push and pull request |
+| `.github\workflows\tests.yml` | runs the tests and makes a test build of the desktop app for every pull request and every push to `develop` and `main` |
+| `.github\workflows\pr-rules.yml` | checks every pull request has a label, an assignee and the right target branch, and that release PRs raise the version |
+| `.github\workflows\release.yml` | builds a draft release when a release PR merges into `main` |
+| `.github\` (other files) | the pull request template, issue forms, code owners, Dependabot and release-note settings |
+| `CONTRIBUTING.md` / `SECURITY.md` / `CODE_OF_CONDUCT.md` | how to contribute, report security problems privately, and behave in the project |
 
 ### The dashboard (`web\`)
 
@@ -500,8 +559,16 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 powershell -ExecutionPolicy Bypass -File .\logger.ps1
 ```
 
-Open http://localhost:47800/ and keep an eye on `data\logger.log` for errors. Press
-Ctrl+C to stop, then run `install.ps1` again to go back to background mode.
+Open http://localhost:47800/ and keep an eye on `%LocalAppData%\PC Power Usage\data\logger.log`
+for errors. Press Ctrl+C to stop, then run `install.ps1` again to go back to background mode.
+
+To try changes without touching your own settings and history, point the logger at another
+folder for that terminal first:
+
+```powershell
+$env:PC_POWER_USAGE_DATA_DIR = "$env:TEMP\pc-power-usage-dev"
+powershell -ExecutionPolicy Bypass -File .\logger.ps1
+```
 
 ### Tests
 
@@ -512,7 +579,7 @@ node tests\web.test.mjs                                             # the dashbo
 ```
 
 None of them needs anything installed beyond Windows PowerShell and Node. The dashboard tests import
-`web\lib.js` directly, which has no screen code, so no browser or running logger is needed. GitHub runs all three on every push and pull request, plus a check that every
+`web\lib.js` directly, which has no screen code, so no browser or running logger is needed. GitHub runs all three on every pull request and every push to `develop` and `main`, plus a check that every
 `.ps1` file parses and is plain ASCII.
 
 Things to keep in mind:
@@ -538,7 +605,19 @@ Things to keep in mind:
 - AMD / Intel GPU support
 - CSV / PDF export of a bill period from the dashboard
 
-Issues and pull requests are welcome.
+## Contributing
+
+Bug reports, ideas and pull requests are all welcome.
+
+- [Report a bug](https://github.com/kedarlin/pc-power-usage/issues/new?template=bug_report.yml)
+- [Suggest a feature](https://github.com/kedarlin/pc-power-usage/issues/new?template=feature_request.yml)
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Pull requests go into `develop`.
+- Please follow the [Code of Conduct](CODE_OF_CONDUCT.md)
+- Found a security problem? See [SECURITY.md](SECURITY.md) and report it privately
+
+## Support the project
+
+PC Power Usage is free and always will be. If it helps you keep your electricity bill in check and you'd like to help keep it going, you can [sponsor it on GitHub](https://github.com/sponsors/kedarlin). A star on the repo helps too: it makes the project easier for other people to find.
 
 ## License
 

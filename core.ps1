@@ -24,6 +24,40 @@ function Test-DateKey([string]$Text) {
 
 function ConvertTo-DateKey([DateTime]$Date) { $Date.ToString('yyyy-MM-dd', $Inv) }
 
+# ---- data folder ----------------------------------------------------------------------------
+# Settings (config.json) and history (data\) live outside the app folder, so updating or
+# reinstalling the app can never touch them. The desktop app works it out the same way.
+
+# PC_POWER_USAGE_DATA_DIR points somewhere else, e.g. to develop or test without touching your
+# own history.
+function Get-DataHome {
+    if ($env:PC_POWER_USAGE_DATA_DIR) { return [IO.Path]::GetFullPath($env:PC_POWER_USAGE_DATA_DIR) }
+    Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PC Power Usage'
+}
+
+# Copies config.json and data\ from the app folder, where versions before 1.0 kept them, into the
+# data folder. Each one is copied only if the data folder doesn't have it yet, and under a
+# temporary name first, so an interrupted copy is never taken for a finished one and is simply
+# redone next time. The originals are left where they are. Returns the names it copied.
+function Copy-LegacyData([string]$From, [string]$To) {
+    $copied = @()
+    $fromFull = [IO.Path]::GetFullPath($From).TrimEnd('\')
+    $toFull = [IO.Path]::GetFullPath($To).TrimEnd('\')
+    if ($fromFull -eq $toFull) { return }
+    foreach ($name in 'config.json', 'data') {
+        $old = Join-Path $fromFull $name
+        $new = Join-Path $toFull $name
+        if (-not (Test-Path -LiteralPath $old) -or (Test-Path -LiteralPath $new)) { continue }
+        New-Item -ItemType Directory -Force -Path $toFull | Out-Null
+        $tmp = Join-Path $toFull ".$name.copying"
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Recurse -Force }
+        Copy-Item -LiteralPath $old -Destination $tmp -Recurse
+        Move-Item -LiteralPath $tmp -Destination $new
+        $copied += $name
+    }
+    $copied
+}
+
 # ---- prices -------------------------------------------------------------------------------
 # A price list is @(@{ From = 'yyyy-MM-dd' or ''; Rate = price per kWh }, ...), sorted by From.
 # Each price applies from its date onwards; the first one also covers every earlier day.

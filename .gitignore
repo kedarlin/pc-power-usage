@@ -1,4 +1,4 @@
-# Your own settings (copied from config.example.json by install.ps1)
+# Settings and history from versions before 1.0, which kept them beside the scripts
 config.json
 
 # Your recorded usage and logs
@@ -9,3 +9,6 @@ desktop/bin/
 desktop/obj/
 dist/
 .desktop-build/
+
+# Installer and release builds (build\publish.ps1)
+artifacts/

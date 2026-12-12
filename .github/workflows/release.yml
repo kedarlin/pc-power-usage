@@ -1,0 +1,126 @@
+name: Release
+
+# When a release PR from develop is merged into main, builds the installer, portable zip and
+# update packages and attaches them to a draft GitHub release, with notes grouped by PR label.
+# Nothing reaches users until the maintainer reviews the draft and clicks Publish: "Check for
+# updates" in the app only sees published, non-preview releases.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # to retry a failed release from the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build the draft release
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write # to create the release and upload its files
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+      GH_TOKEN: ${{ github.token }}
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: desktop/global.json
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+
+      - name: Read the version
+        id: version
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Directory.Build.props has Version '$version'. A release needs a plain MAJOR.MINOR.PATCH version."
+          }
+          gh release view "v$version" --json tagName 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            throw "A release for v$version already exists (it may be a draft). Bump the version in a new release PR, or delete that release to rebuild it."
+          }
+          $global:LASTEXITCODE = 0
+          "version=$version" >> $env:GITHUB_OUTPUT
+          Write-Host "Releasing PC Power Usage $version"
+
+      - name: Test
+        shell: powershell
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\core.tests.ps1
+          if ($LASTEXITCODE) { throw "core tests failed" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\games.tests.ps1
+          if ($LASTEXITCODE) { throw "game tracking tests failed" }
+          node tests/web.test.mjs
+          if ($LASTEXITCODE) { throw "dashboard tests failed" }
+
+      # With the previous release's full package next to the new one, Velopack also makes a small
+      # delta package, so installed copies download only what changed.
+      - name: Get the previous release for delta updates
+        shell: pwsh
+        run: |
+          $previous = gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName | ConvertFrom-Json
+          if ($previous) {
+            dotnet tool restore
+            dotnet vpk download github --repoUrl $env:REPO_URL --token $env:GH_TOKEN --outputDir artifacts/releases
+            if ($LASTEXITCODE) { throw "Couldn't download the previous release" }
+          } else {
+            Write-Host "No earlier release, so this one has no delta package."
+          }
+
+      - name: Build the installer and update packages
+        shell: pwsh
+        run: ./build/publish.ps1 -Version ${{ steps.version.outputs.version }}
+
+      - name: Upload them to a draft release
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          dotnet vpk upload github --repoUrl $env:REPO_URL --token $env:GH_TOKEN --outputDir artifacts/releases `
+            --tag "v$env:VERSION" --releaseName "PC Power Usage $env:VERSION" --targetCommitish $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw "Uploading the release failed" }
+
+      - name: Write the release notes
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $generated = gh api "repos/$env:GITHUB_REPOSITORY/releases/generate-notes" `
+            -f tag_name="v$env:VERSION" -f target_commitish="$env:GITHUB_SHA" --jq .body
+          if ($LASTEXITCODE) { throw "Couldn't generate the release notes" }
+          @"
+          ## Download
+
+          - **PCPowerUsage-win-Setup.exe**: the installer. Use **Check for updates** in the tray menu to update from then on.
+          - **PCPowerUsage-win-Portable.zip**: no install. Unzip it and run ``PowerUsage.exe``.
+
+          Windows may say "Windows protected your PC", because the installer isn't signed yet. Click **More info**, then **Run anyway**.
+
+          Your settings and history stay in ``%LocalAppData%\PC Power Usage``, so updating or uninstalling never touches them. Coming from an older version that kept them beside the scripts? They're copied over on the first start, and the originals are left where they were.
+
+          $($generated -join "`n")
+          "@ | Out-File notes.md -Encoding utf8
+          gh release edit "v$env:VERSION" --notes-file notes.md
+          if ($LASTEXITCODE) { throw "Couldn't add the release notes" }
+
+      - name: Add the draft to the run summary
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          @"
+          ### Draft release ready
+          **PC Power Usage $($env:VERSION)** is a draft on the [Releases page]($($env:REPO_URL)/releases). Check the notes, then click **Publish release**. Installed copies only see it once it's published.
+          "@ >> $env:GITHUB_STEP_SUMMARY

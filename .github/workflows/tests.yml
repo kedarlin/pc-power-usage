@@ -1,15 +1,33 @@
-# Runs on every push and pull request, on Windows with Windows PowerShell 5.1 (what users run).
+# Runs on every pull request and every push to develop and main, on Windows with Windows
+# PowerShell 5.1 (what users run), and publishes the desktop app as a portable test build.
+# The branch rules require the "Build and test" job to pass.
 name: tests
 
 on:
-  push:
   pull_request:
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
+    name: Build and test
     runs-on: windows-latest
+    permissions:
+      contents: read
+      pull-requests: write # to post the test build link on the PR
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: PowerShell files parse and are plain ASCII
         shell: powershell
@@ -33,9 +51,85 @@ jobs:
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\games.tests.ps1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 20
 
       - name: Dashboard tests
         run: node tests/web.test.mjs
+
+      # Every run also publishes the desktop app as a portable test build, linked on the PR.
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: desktop/global.json
+
+      # Test builds get a prerelease version, so they're never mistaken for a release:
+      # 1.0.0-pr.9.41 for pull request 9, 1.0.0-ci.41 for develop and main
+      - name: Work out the build version
+        id: version
+        shell: pwsh
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN: ${{ github.run_number }}
+        run: |
+          $base = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          $suffix = if ($env:EVENT -eq 'pull_request') { "pr.$($env:PR).$($env:RUN)" } else { "ci.$($env:RUN)" }
+          "version=$base-$suffix" >> $env:GITHUB_OUTPUT
+
+      - name: Publish the portable app
+        run: dotnet publish desktop/PowerUsage.csproj -c Release -r win-x64 --self-contained true -p:Version=${{ steps.version.outputs.version }} -o artifacts/PCPowerUsage
+
+      - name: Upload the test build
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: PCPowerUsage-${{ steps.version.outputs.version }}-win-x64
+          path: artifacts/PCPowerUsage
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Add the test build to the run summary
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          @"
+          ### Test build
+          [PC Power Usage $($env:VERSION)]($($env:URL)) (Windows 64-bit, portable). Unzip it and run ``PowerUsage.exe``. Kept for 14 days.
+          "@ >> $env:GITHUB_STEP_SUMMARY
+
+      # Pull requests from forks get a read-only token, so they find the build in the run summary instead
+      - name: Link the test build on the pull request
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v9
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          URL: ${{ steps.upload.outputs.artifact-url }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        with:
+          script: |
+            const marker = '<!-- pc-power-usage-test-build -->';
+            const body = [
+              marker,
+              '### Test build',
+              '',
+              `**[Download PC Power Usage ${process.env.VERSION}](${process.env.URL})** (Windows 64-bit, portable)`,
+              '',
+              `Unzip it and run \`PowerUsage.exe\`. It's this PR merged into \`${process.env.BASE}\` as of commit ${process.env.COMMIT.slice(0, 7)}, kept for 14 days. You need to be signed in to GitHub to download it.`,
+              '',
+              'It uses your real settings and history in `%LocalAppData%\\PC Power Usage`. To keep them out of the way, set `PC_POWER_USAGE_DATA_DIR` to another folder in a terminal and start it from there.',
+              '',
+              'This comment updates itself whenever the PR changes.',
+            ].join('\n');
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const existing = comments.find(c => c.user.type === 'Bot' && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            }

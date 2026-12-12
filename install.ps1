@@ -6,20 +6,20 @@
 $ErrorActionPreference = 'Stop'
 
 $Root      = $PSScriptRoot
+. (Join-Path $Root 'core.ps1')
 $Logger    = Join-Path $Root 'logger.ps1'
 $PowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $ArgLine   = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Logger`""
 
-# config.json holds your own settings and isn't in git; start it from the template.
-$ConfigPath  = Join-Path $Root 'config.json'
-$ExamplePath = Join-Path $Root 'config.example.json'
-if (-not (Test-Path $ConfigPath) -and (Test-Path $ExamplePath)) {
-    Copy-Item $ExamplePath $ConfigPath
-    Write-Host 'Created config.json from config.example.json - edit it to match your PC.'
+# The logger creates config.json in the data folder on its first run (from config.example.json,
+# or by copying the one older versions kept in this folder). Until then the old one has the port.
+function Get-Port {
+    foreach ($path in (Join-Path (Get-DataHome) 'config.json'), (Join-Path $Root 'config.json')) {
+        try { if (Test-Path $path) { return [int]((Get-Content $path -Raw | ConvertFrom-Json).Port) } } catch { }
+    }
+    47800
 }
-
-$Port = 47800
-try { $Port = [int]((Get-Content $ConfigPath -Raw | ConvertFrom-Json).Port) } catch { }
+$Port = Get-Port
 
 $ShortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Power Usage Logger.lnk'
 $shell = New-Object -ComObject WScript.Shell
@@ -37,5 +37,7 @@ Start-Process -FilePath $PowerShell -ArgumentList $ArgLine -WindowStyle Hidden
 Write-Host 'Logger started.'
 
 Start-Sleep -Seconds 2
+$Port = Get-Port
 Start-Process "http://localhost:$Port/"
 Write-Host "Dashboard: http://localhost:$Port/"
+Write-Host "Your settings and history: $(Get-DataHome)"
