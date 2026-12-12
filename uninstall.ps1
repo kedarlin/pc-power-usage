@@ -1,8 +1,9 @@
-# Removes the logon entry and stops the running logger. Recorded data in .\data is kept.
+# Removes the logon entry and stops the running logger. Your settings and history are kept.
 #
 #   powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 
 $Root = $PSScriptRoot
+. (Join-Path $Root 'core.ps1')
 
 $ShortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'Power Usage Logger.lnk'
 if (Test-Path $ShortcutPath) {
@@ -32,4 +33,4 @@ if (-not $stopped) {
         Where-Object { $_.CommandLine -and $_.CommandLine.Contains($loggerPath) } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 }
-Write-Host 'Logger stopped. Your data is still in .\data\daily.csv'
+Write-Host "Logger stopped. Your settings and history are still in $(Get-DataHome)"

@@ -33,8 +33,9 @@ with a live dashboard in your browser at **http://localhost:47800/**.
   no telemetry or analytics, no update checks. It works the same with the network unplugged.
 - **The dashboard loads nothing from outside.** No web fonts, CDNs or tracking scripts. The
   page only talks to the logger on your own machine.
-- **Your data stays in this folder**: `data\` (totals and log) and `config.json` (your
-  settings and prices). Both are git-ignored, so they can't be committed or pushed by accident.
+- **Your data stays on this PC** in `%LocalAppData%\PC Power Usage\`: `data\` (totals and log)
+  and `config.json` (your settings and prices). It's outside the app and the git checkout, so
+  updates can't touch it and it can't be committed or pushed by accident.
 - **No admin rights or drivers.** It reads Windows' own performance counters, the time since
   your last keyboard/mouse input, and the NVIDIA driver's `nvidia-smi` tool. Nothing is
   installed at system level.
@@ -79,9 +80,8 @@ The desktop window uses the Microsoft Edge WebView2 Runtime.
 
 To build the ZIP from source, run the command below with the .NET 10 SDK installed.
 It creates `dist\PC-Power-Usage-win-x64.zip`. After building, double-click `start.cmd`
-to use the desktop app with your existing settings and history from this checkout.
-If you move to a separate extracted copy, exit the app and copy `config.json` and `data\`
-beside the new executable to bring your settings and history with you.
+to use the desktop app. Every copy of the app, and the browser setup, uses the same settings
+and history in `%LocalAppData%\PC Power Usage\` (see [Your data](#your-data)).
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1
@@ -98,7 +98,8 @@ cd pc-power-usage
 (or double-click `start.cmd` in File Explorer). If you've built the
 [desktop app](#windows-desktop-app), it opens that. Otherwise it runs `install.ps1`, which:
 
-1. creates `config.json` from `config.example.json` if you don't have one yet,
+1. creates your settings in `%LocalAppData%\PC Power Usage\config.json` from `config.example.json`
+   on the first run (see [Your data](#your-data)),
 2. adds a shortcut to your Startup folder (`shell:startup`) so the logger starts at every logon,
 3. starts the logger now and opens the dashboard.
 
@@ -265,7 +266,8 @@ before you set this up can't be recovered: Windows doesn't record how long progr
 
 ## Settings
 
-Your settings live in `config.json`, which is git-ignored so your local values never get
+Your settings live in `%LocalAppData%\PC Power Usage\config.json` (paste that into File Explorer's
+address bar to open the folder), outside the git checkout so your local values never get
 committed. `config.example.json` is the template, with the defaults below. Any missing key
 falls back to its default.
 
@@ -401,7 +403,17 @@ asleep isn't counted.
 
 ## Your data
 
-Everything stays on your PC in `data\` (git-ignored):
+Everything stays on your PC in `%LocalAppData%\PC Power Usage\`: your settings in `config.json`,
+and your history in `data\`. It's kept apart from the app, so updating, reinstalling or deleting
+the app or this checkout never touches it.
+
+**Moving from an older version:** older versions kept `config.json` and `data\` next to the
+scripts. The first time the new logger starts, it copies them into the new folder and writes
+"copied config.json and data" to `data\logger.log`. It never overwrites anything already there,
+and it leaves the originals where they were, so you can delete them yourself once you've checked
+the dashboard.
+
+The folder holds:
 
 | File | What it is |
 |---|---|
@@ -505,8 +517,16 @@ powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 powershell -ExecutionPolicy Bypass -File .\logger.ps1
 ```
 
-Open http://localhost:47800/ and keep an eye on `data\logger.log` for errors. Press
-Ctrl+C to stop, then run `install.ps1` again to go back to background mode.
+Open http://localhost:47800/ and keep an eye on `%LocalAppData%\PC Power Usage\data\logger.log`
+for errors. Press Ctrl+C to stop, then run `install.ps1` again to go back to background mode.
+
+To try changes without touching your own settings and history, point the logger at another
+folder for that terminal first:
+
+```powershell
+$env:PC_POWER_USAGE_DATA_DIR = "$env:TEMP\pc-power-usage-dev"
+powershell -ExecutionPolicy Bypass -File .\logger.ps1
+```
 
 ### Tests
 

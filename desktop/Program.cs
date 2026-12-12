@@ -66,10 +66,10 @@ internal sealed class DesktopApp : ApplicationContext
     {
         this.root = root;
         arguments = $"--startup --root \"{Path.TrimEndingDirectorySeparator(root)}\"";
-        string config = Path.Combine(root, "config.json");
-        if (!File.Exists(config))
-            File.Copy(Path.Combine(root, "config.example.json"), config);
-        dashboard = new Uri($"http://localhost:{ReadPort(config)}/");
+        // The logger creates config.json in the data folder on its first run, copying the one that
+        // older versions kept beside the scripts. The app only reads it: creating one here would
+        // stop the logger bringing over the user's own settings.
+        dashboard = new Uri($"http://localhost:{ReadPort(Path.Combine(DataHome, "config.json"), Path.Combine(root, "config.json"))}/");
 
         // Carry over the sign-in shortcut that install.ps1 made for this same folder, so it starts
         // the app instead of the bare logger. A shortcut for any other copy is left alone: taking
@@ -131,13 +131,25 @@ internal sealed class DesktopApp : ApplicationContext
             OpenWindow();
     }
 
-    private static int ReadPort(string path)
+    // Where settings (config.json), history (data\) and the window's browser profile live: outside
+    // the app folder, so updating or reinstalling the app never touches them. Matches Get-DataHome
+    // in core.ps1. The installer puts the app in %LocalAppData%\PCPowerUsage, a different folder.
+    internal static string DataHome =>
+        Environment.GetEnvironmentVariable("PC_POWER_USAGE_DATA_DIR") is { Length: > 0 } custom
+            ? Path.GetFullPath(custom)
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PC Power Usage");
+
+    private static int ReadPort(params string[] paths)
     {
-        try
+        foreach (string path in paths)
         {
-            using var config = JsonDocument.Parse(File.ReadAllText(path));
-            if (config.RootElement.ValueKind == JsonValueKind.Object)
+            try
             {
+                if (!File.Exists(path))
+                    continue;
+                using var config = JsonDocument.Parse(File.ReadAllText(path));
+                if (config.RootElement.ValueKind != JsonValueKind.Object)
+                    continue;
                 foreach (var property in config.RootElement.EnumerateObject())
                 {
                     if (property.Name.Equals("Port", StringComparison.OrdinalIgnoreCase)
@@ -146,8 +158,8 @@ internal sealed class DesktopApp : ApplicationContext
                         return port;
                 }
             }
+            catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException) { }
         }
-        catch (JsonException) { }
         return 47800;
     }
 
@@ -206,10 +218,10 @@ internal sealed class DesktopApp : ApplicationContext
                 return;
             }
             if (!ready)
-                throw new InvalidOperationException("The local dashboard did not respond. Check data\\logger.log for details.");
+                throw new InvalidOperationException(
+                    $"The local dashboard did not respond. Check {Path.Combine(DataHome, "data", "logger.log")} for details.");
 
-            string profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "PC Power Usage", "WebView2");
+            string profile = Path.Combine(DataHome, "WebView2");
             var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: profile);
             if (exiting || window.IsDisposed)
             {

@@ -62,7 +62,7 @@ body:
     attributes:
       label: Log
       description: |
-        Paste the end of `data\logger.log` here, or drag the file in.
+        Paste the end of `%LocalAppData%\PC Power Usage\data\logger.log` here, or drag the file in (paste that path into File Explorer's address bar to find it).
         It can contain folder paths with your Windows user name and the names of your games: check before posting.
       render: text
     validations:
