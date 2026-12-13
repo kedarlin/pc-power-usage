@@ -70,16 +70,18 @@ internal sealed class DesktopApp : ApplicationContext
     private readonly Icon? windowIcon;
     private readonly Icon? trayIcon;
     private readonly NotifyIcon tray;
-    private readonly ToolStripMenuItem startupItem;
-    private readonly ToolStripButton startupButton;
+    // The live reading at the bottom of the tray menu, refreshed while the menu is open.
+    private readonly ToolStripLabel nowItem = new("Now: …");
+    private readonly System.Windows.Forms.Timer nowTimer = new() { Interval = 2000 };
+    private readonly HttpClient localClient = new() { Timeout = TimeSpan.FromSeconds(1) };
     private readonly System.Windows.Forms.Timer activationTimer = new() { Interval = 250 };
     private bool allowClose;
     private bool exiting;
     private bool dashboardStarted;
     private bool trayHintShown;
     private bool checkingForUpdates;
+    private bool readingNow;
     private Process? loggerLaunch;
-    private readonly ToolStripMenuItem updatesItem;
 
     public DesktopApp(string root, bool fromStartup, EventWaitHandle showWindow)
     {
@@ -114,26 +116,23 @@ internal sealed class DesktopApp : ApplicationContext
             HideToTray();
         };
 
-        var toolbar = new ToolStrip { GripStyle = ToolStripGripStyle.Hidden };
-        startupButton = new ToolStripButton();
-        startupButton.Click += (_, _) => ToggleStartup();
-        toolbar.Items.Add(startupButton);
-        toolbar.Items.Add("Hide to tray", null, (_, _) => HideToTray());
+        // The window is just the dashboard. Launch at sign-in and Check for updates are on its
+        // Settings page (the App tab), which asks this app through WebView2 messages.
         window.Controls.Add(browser);
         window.Controls.Add(status);
-        window.Controls.Add(toolbar);
 
-        trayMenu.Items.Add(new ToolStripMenuItem($"{AppName} {Version}") { Enabled = false });
-        trayMenu.Items.Add(new ToolStripSeparator());
-        trayMenu.Items.Add("Open dashboard", null, (_, _) => OpenWindow());
-        startupItem = new ToolStripMenuItem("Launch at sign-in", null, (_, _) => ToggleStartup());
-        trayMenu.Items.Add(startupItem);
-        trayMenu.Opening += (_, _) => RefreshStartupControls();
-        updatesItem = new ToolStripMenuItem("Check for updates", null, async (_, _) => await CheckForUpdatesAsync());
-        trayMenu.Items.Add(updatesItem);
-        trayMenu.Items.Add(new ToolStripSeparator());
+        // Clicking the tray icon opens the window, so the menu only needs what a click can't do.
         trayMenu.Items.Add("Exit and stop tracking", null, async (_, _) => await StopAndExitAsync());
-        RefreshStartupControls();
+        trayMenu.Items.Add(new ToolStripSeparator());
+        nowItem.Font = new Font(trayMenu.Font, FontStyle.Bold);
+        trayMenu.Items.Add(nowItem);
+        trayMenu.Opening += async (_, _) =>
+        {
+            nowTimer.Start();
+            await ReadNowAsync();
+        };
+        trayMenu.Closed += (_, _) => nowTimer.Stop();
+        nowTimer.Tick += async (_, _) => await ReadNowAsync();
 
         StartLogger();
         tray = new NotifyIcon
@@ -143,7 +142,11 @@ internal sealed class DesktopApp : ApplicationContext
             ContextMenuStrip = trayMenu,
             Visible = true
         };
-        tray.DoubleClick += (_, _) => OpenWindow();
+        tray.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+                OpenWindow();
+        };
         activationTimer.Tick += (_, _) =>
         {
             if (showWindow.WaitOne(0))
@@ -214,7 +217,6 @@ internal sealed class DesktopApp : ApplicationContext
         if (window.WindowState == FormWindowState.Minimized)
             window.WindowState = FormWindowState.Normal;
         window.Activate();
-        RefreshStartupControls();
         if (dashboardStarted)
             return;
 
@@ -270,6 +272,7 @@ internal sealed class DesktopApp : ApplicationContext
                 e.Cancel = !Uri.TryCreate(e.Uri, UriKind.Absolute, out var target)
                     || target.Scheme != dashboard.Scheme || target.Authority != dashboard.Authority;
             };
+            browser.CoreWebView2.WebMessageReceived += async (_, e) => await OnPageMessageAsync(e);
             browser.Source = dashboard;
             status.Visible = false;
             browser.Visible = true;
@@ -291,8 +294,105 @@ internal sealed class DesktopApp : ApplicationContext
             return;
         trayHintShown = true;
         tray.ShowBalloonTip(5000, AppName,
-            "Still tracking in the background. Double-click this icon to open the dashboard, or right-click it to stop.",
+            "Still tracking in the background. Click this icon to open the dashboard, or right-click it to stop.",
             ToolTipIcon.Info);
+    }
+
+    // Reads the logger's latest reading for the tray menu. /api/now is a few dozen bytes, unlike
+    // /api/live, and it's only asked for while the menu is open.
+    private async Task ReadNowAsync()
+    {
+        if (readingNow || exiting)
+            return;
+        readingNow = true;
+        try
+        {
+            using var response = await localClient.GetAsync(new Uri(dashboard, "api/now"));
+            response.EnsureSuccessStatusCode();
+            using var now = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            if (now.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                nowItem.Text = "Now: waiting for the first reading";
+                return;
+            }
+            double Watts(string name) =>
+                now.RootElement.TryGetProperty(name, out var value) && value.TryGetDouble(out double w) ? w : 0;
+            nowItem.Text = $"Now: {Watts("wallW"):0} W   (CPU {Watts("cpuW"):0} W · GPU {Watts("gpuW"):0} W)";
+        }
+        catch (Exception error) when (error is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            nowItem.Text = "Now: the logger isn't answering";
+        }
+        finally
+        {
+            readingNow = false;
+        }
+    }
+
+    // Messages from the dashboard's Settings page (App tab). Only the dashboard can be open in the
+    // window, but the sender is checked anyway: these change the sign-in shortcut.
+    private async Task OnPageMessageAsync(CoreWebView2WebMessageReceivedEventArgs e)
+    {
+        if (!Uri.TryCreate(e.Source, UriKind.Absolute, out var source)
+            || source.Scheme != dashboard.Scheme || source.Authority != dashboard.Authority)
+            return;
+        string? type = null;
+        bool on = false;
+        try
+        {
+            using var message = JsonDocument.Parse(e.WebMessageAsJson);
+            if (message.RootElement.ValueKind == JsonValueKind.Object)
+            {
+                if (message.RootElement.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String)
+                    type = t.GetString();
+                on = message.RootElement.TryGetProperty("on", out var o) && o.ValueKind == JsonValueKind.True;
+            }
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+
+        string? error = null;
+        switch (type)
+        {
+            case "getApp":
+                break;
+            case "setStartAtSignIn":
+                try
+                {
+                    // On only for this copy: turning it off never removes another copy's shortcut.
+                    if (on != StartsThisCopyAtSignIn())
+                        SetStartup(on);
+                }
+                catch (Exception failure)
+                {
+                    error = $"Couldn't change Launch at sign-in: {failure.Message}";
+                }
+                break;
+            case "checkForUpdates":
+                PostAppState(checking: true);
+                await CheckForUpdatesAsync();
+                break;
+            default:
+                return;
+        }
+        PostAppState(error: error);
+    }
+
+    // Tells the Settings page the app's state: { type: "app", version, startAtSignIn, checking, error }.
+    private void PostAppState(bool checking = false, string? error = null)
+    {
+        if (exiting || window.IsDisposed || browser.CoreWebView2 is null)
+            return;
+        browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new
+        {
+            type = "app",
+            version = Version,
+            startAtSignIn = StartsThisCopyAtSignIn(),
+            checking = checking || checkingForUpdates,
+            error
+        }));
     }
 
     private sealed record StartupShortcut(string TargetPath, string Arguments);
@@ -329,26 +429,6 @@ internal sealed class DesktopApp : ApplicationContext
     private bool StartsThisCopyAtSignIn() =>
         ReadStartupShortcut() is { } shortcut
         && (IsAppShortcutForThisRoot(shortcut) || IsLoggerShortcutForThisRoot(shortcut));
-
-    private void RefreshStartupControls()
-    {
-        bool enabled = StartsThisCopyAtSignIn();
-        startupItem.Checked = startupButton.Checked = enabled;
-        startupButton.Text = enabled ? "Launch at sign-in (On)" : "Launch at sign-in (Off)";
-    }
-
-    private void ToggleStartup()
-    {
-        try
-        {
-            SetStartup(!StartsThisCopyAtSignIn());
-        }
-        catch (Exception error)
-        {
-            MessageBox.Show(error.Message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-        RefreshStartupControls();
-    }
 
     private void SetStartup(bool enabled)
     {
@@ -437,7 +517,6 @@ internal sealed class DesktopApp : ApplicationContext
         if (checkingForUpdates || exiting)
             return;
         checkingForUpdates = true;
-        updatesItem.Enabled = false;
         bool loggerStopped = false;
         try
         {
@@ -485,7 +564,6 @@ internal sealed class DesktopApp : ApplicationContext
         finally
         {
             checkingForUpdates = false;
-            updatesItem.Enabled = true;
             if (!exiting)
                 tray.Text = $"{AppName} {Version}";
         }
@@ -496,6 +574,8 @@ internal sealed class DesktopApp : ApplicationContext
         if (disposing)
         {
             activationTimer.Dispose();
+            nowTimer.Dispose();
+            localClient.Dispose();
             tray.Dispose();
             trayMenu.Dispose();
             window.Dispose();
