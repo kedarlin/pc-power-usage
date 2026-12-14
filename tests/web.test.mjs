@@ -72,6 +72,41 @@ await test('projection needs 3 days, then extends the daily average', () => {
   assert.equal(Math.round(p.projKWh), 30);                            // 3 kWh in 3 days, 30 days
   assert.equal(Math.round(p.projCost), 240);
 });
+
+// ---- time-of-use prices ----
+// Peak 18:00-22:00 at 20, night 22:00-06:00 at 5, other hours at 10.
+const tou = config({ prices: [{ from: '', rate: 10, bands: [{ from: 18, to: 22, rate: 20 }, { from: 22, to: 6, rate: 5 }] }] });
+const touHours = [['2026-11-01', 19, 0.5], ['2026-11-01', 3, 0.25]];
+await test('time bands: the rate for each hour', () => {
+  const p = tou.prices;
+  assert.equal(L.rateFor(p, '2026-11-01'), 10);                       // no hour: the base rate
+  assert.equal(L.rateFor(p, '2026-11-01', 19), 20);
+  assert.equal(L.rateFor(p, '2026-11-01', 22), 5);                    // a band's end hour is the next band's
+  assert.equal(L.rateFor(p, '2026-11-01', 3), 5);                     // wraps past midnight
+  assert.equal(L.rateFor(p, '2026-11-01', 6), 10);
+  assert.equal(L.dayRates(p, '2026-11-01').join(','), '5,5,5,5,5,5,10,10,10,10,10,10,10,10,10,10,10,10,20,20,20,20,5,5');
+});
+await test('time bands: when the price changes next', () => {
+  assert.equal(L.nextChange(tou.prices, '2026-11-01', 12), 18);
+  assert.equal(L.nextChange(tou.prices, '2026-11-01', 23), 6);
+  assert.equal(L.nextChange(config().prices, '2026-11-01', 12), null);
+});
+await test('time bands: days are priced hour by hour', () => {
+  const t = L.cycleTotals(tou, days, touHours).get(L.cycleIndex(tou, D(2026, 11, 1)));
+  // 1 Nov: 0.5 at 20 + 0.25 at 5 + the 0.25 kWh hourly rows miss at 10 = 13.75; 2 Nov: 2 at 10
+  assert.equal(t.cost, 33.75);
+  assert.equal(t.idleCost, 0.25 * 13.75);                             // idle at that day's average price
+  assert.equal(L.cycleTotals(tou, days).get(L.cycleIndex(tou, D(2026, 11, 1))).cost, 30);
+});
+await test('time bands: the projection uses the average price so far', () => {
+  const p = L.currentPeriod(tou, days, new Date(2026, 10, 4), touHours);
+  assert.equal(p.projCost, 33.75 + 27 * 11.25);                       // 27 kWh still to come at 33.75 / 3
+});
+await test('time bands: a game session uses the price at its start hour', () => {
+  assert.equal(L.sessCost(tou, ['Game', '2026-11-01T19:30:00', '2026-11-01T20:30:00', 1, 0.5]), 10);
+  assert.equal(L.sessCost(tou, ['Game', '2026-11-01T12:00:00', '2026-11-01T13:00:00', 1, 0.5]), 5);
+});
+
 await test('budget states', () => {
   assert.equal(L.budgetState(0, 20, 80), null);
   assert.equal(L.budgetState(100, 20, 80), 'ok');

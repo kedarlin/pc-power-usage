@@ -58,6 +58,23 @@ Check 'price on its start day' (Get-RateFor $prices '2027-04-01') 9
 Check 'price after its start day' (Get-RateFor $prices '2030-01-01') 9
 Check 'old price the day before a change' (Get-RateFor $prices '2027-03-31') 8
 
+# ---- time-of-use bands ----------------------------------------------------------------------
+
+$fromPage = '[{"from":"","rate":8,"bands":[{"from":22,"to":6,"rate":"5"},{"from":18,"to":22,"rate":12}]}]' | ConvertFrom-Json
+$tou = @(ConvertTo-PriceList $fromPage)
+Check 'bands are kept and sorted by start hour' (($tou[0].Bands | ForEach-Object { "$($_.From)-$($_.To)=$($_.Rate)" }) -join ' ') '18-22=12 22-6=5'
+Check 'a price without bands has none' @(@(ConvertTo-PriceList @(@{ From = ''; Rate = 8 }))[0].Bands).Count 0
+Check 'base rate without an hour' (Get-RateFor $tou '2027-01-01') 8
+Check 'band rate inside a band' (Get-RateFor $tou '2027-01-01' 19) 12
+Check 'band end hour is not in the band' (Get-RateFor $tou '2027-01-01' 22) 5
+Check 'a band can wrap past midnight' (Get-RateFor $tou '2027-01-01' 3) 5
+Check 'base rate outside every band' (Get-RateFor $tou '2027-01-01' 10) 8
+Check 'hour 0 in a band to 24' (Get-RateFor @(@{ From = ''; Rate = 8; Bands = @(@{ From = 20; To = 24; Rate = 3 }) }) '2027-01-01' 23) 3
+Check-Throws 'bands may not overlap' { ConvertTo-PriceList @(@{ From = ''; Rate = 8; Bands = @(@{ From = 18; To = 23; Rate = 1 }, @{ From = 22; To = 6; Rate = 2 }) }) } '*both cover the hour from 22:00*'
+Check-Throws 'a band needs some length' { ConvertTo-PriceList @(@{ From = ''; Rate = 8; Bands = @(@{ From = 5; To = 5; Rate = 1 }) }) } '*'
+Check-Throws 'band hours must be whole hours in range' { ConvertTo-PriceList @(@{ From = ''; Rate = 8; Bands = @(@{ From = 25; To = 2; Rate = 1 }) }) } '*'
+Check-Throws 'a band rate must be a number' { ConvertTo-PriceList @(@{ From = ''; Rate = 8; Bands = @(@{ From = 1; To = 2; Rate = 'x' }) }) } '*'
+
 # ---- PC parts -------------------------------------------------------------------------------
 
 # From the dashboard (lower-case keys, as JSON objects) and from config.json (as written).
@@ -103,6 +120,15 @@ Check 'cost uses each day''s price' $st.Cost 28
 # 10 days elapsed, 3 kWh -> 9 kWh over 30 days; the 6 kWh still to come at today's price (10)
 Check 'projected bill' $st.ProjCost 88
 Check 'no projection before 3 days' ($null -eq (Get-PeriodStatus $days $cfg (D '2026-11-02')).ProjCost) $true
+
+# Hour by hour: day 2026-11-05 has hourly rows; peak 18-22 costs 20, the rest 10.
+$cfgTou = @{ BillCycleStart = ''; BillCycleMonths = 1
+             Prices = @(@{ From = ''; Rate = 10; Bands = @(@{ From = 18; To = 22; Rate = 20 }) }) }
+$hours = @{ '2026-11-05 19' = 500.0; '2026-11-05 03' = 500.0 }   # Wh, as the logger keeps them
+$stTou = Get-PeriodStatus $days $cfgTou (D '2026-11-11') $hours
+# 1 Nov: 1 kWh at 10 = 10; 5 Nov: 0.5 at 20 + 0.5 at 10 + the 1 kWh not in hourly rows at 10 = 25
+Check 'peak hours cost the band rate' $stTou.Cost 35
+Check 'without hourly rows the base rate is used' (Get-PeriodStatus $days $cfgTou (D '2026-11-11')).Cost 30
 $cfg.Prices = @()
 Check 'no cost without a price' ($null -eq (Get-PeriodStatus $days $cfg (D '2026-11-11')).Cost) $true
 

@@ -59,13 +59,34 @@ export function niceAxis(max, count = 4) {
 
 // ---------- prices ----------
 // Each price applies from its date onwards; the first one also covers every earlier day.
-export function rateFor(prices, key) {
+// A price may have time bands (time-of-use tariffs): { from: 0-23, to: 1-24, rate }, the hours
+// from up to (not including) to; to at or before from wraps past midnight (22 to 6). Hours no
+// band covers use the price's own rate. Same rules as core.ps1.
+export function priceOn(prices, key) {
   if (!prices.length) return null;
-  let rate = prices[0].rate;
-  for (const p of prices) { if (p.from <= key) rate = p.rate; else break; }
-  return rate;
+  let price = prices[0];
+  for (const p of prices) { if (p.from <= key) price = p; else break; }
+  return price;
 }
-export function costOf(config, key, kwh) { const r = rateFor(config.prices, key); return r === null ? null : kwh * r; }
+export const inBand = (b, hour) => b.from < b.to ? hour >= b.from && hour < b.to : hour >= b.from || hour < b.to;
+export const hasBands = p => !!(p && p.bands && p.bands.length);
+// Price per kWh on a day, at an hour (0-23) when given; without an hour, the base rate.
+export function rateFor(prices, key, hour = -1) {
+  const p = priceOn(prices, key);
+  if (!p) return null;
+  if (hour >= 0 && hasBands(p)) for (const b of p.bands) if (inBand(b, hour)) return b.rate;
+  return p.rate;
+}
+export function costOf(config, key, kwh, hour = -1) { const r = rateFor(config.prices, key, hour); return r === null ? null : kwh * r; }
+export const fmtHour = h => pad(h % 24) + ':00';
+// The rate for each hour of a day, 0-23.
+export const dayRates = (prices, key) => Array.from({ length: 24 }, (_, h) => rateFor(prices, key, h));
+// The next hour (1-24 hours on, as 0-23) at which the price changes; null if it never does.
+export function nextChange(prices, key, hour) {
+  const r = dayRates(prices, key);
+  for (let i = 1; i < 24; i++) if (r[(hour + i) % 24] !== r[hour]) return (hour + i) % 24;
+  return null;
+}
 export const hasPrice = config => config.prices.length > 0;
 export const money = (config, x) => fmtMoney(config.currency, x);
 export const co2 = (config, kwh) => config.co2KgPerKWh > 0 ? kwh * config.co2KgPerKWh : null;
@@ -107,16 +128,37 @@ export const periodWord = config => isCalendar(config) ? 'month' : 'bill period'
 // ---------- totals ----------
 export const emptyTotals = () => ({ days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0, idleH: 0, idleKWh: 0, idleCost: 0, mon: 0 });
 
-// Totals per bill period, keyed by period index. Cost uses each day's own price.
-export function cycleTotals(config, days) {
-  const cycles = new Map();
+// Hourly rows priced hour by hour (so time bands count): Map date -> { kwh, cost }.
+export function hourlyCosts(config, hours = []) {
+  const m = new Map();
+  if (!hasPrice(config)) return m;
+  for (const [date, hour, kwh] of hours) {
+    const d = m.get(date) || { kwh: 0, cost: 0 };
+    d.kwh += kwh; d.cost += costOf(config, date, kwh, hour);
+    m.set(date, d);
+  }
+  return m;
+}
+// Cost of a day: its hourly rows (from hourlyCosts), and anything they miss at the base rate.
+export function dayCost(config, date, wall, hourly) {
+  const base = costOf(config, date, 1);
+  if (base === null) return null;
+  const h = hourly && hourly.get(date);
+  return h ? h.cost + Math.max(0, wall - h.kwh) * base : wall * base;
+}
+
+// Totals per bill period, keyed by period index. Cost uses each day's own price, hour by hour
+// where hourly rows exist; idle energy is priced at that day's average price.
+export function cycleTotals(config, days, hours = []) {
+  const cycles = new Map(), hourly = hourlyCosts(config, hours);
   for (const [date, on, cpu, gpu, wall, idleH = 0, idleKWh = 0, mon = 0] of days) {
     const k = cycleIndex(config, parseKey(date));
     const t = cycles.get(k) || emptyTotals();
     t.days++; t.on += on; t.cpu += cpu; t.gpu += gpu; t.wall += wall;
     t.idleH += idleH; t.idleKWh += idleKWh; t.mon += mon;
-    t.cost += costOf(config, date, wall) || 0;
-    t.idleCost += costOf(config, date, idleKWh) || 0;
+    const cost = dayCost(config, date, wall, hourly) || 0;
+    t.cost += cost;
+    t.idleCost += wall > 0 ? idleKWh * cost / wall : 0;
     cycles.set(k, t);
   }
   return cycles;
@@ -124,10 +166,11 @@ export function cycleTotals(config, days) {
 
 // Where the current period stands and where it's heading. The projection is the average per
 // calendar day so far (days the PC was off count as zero), from the period start or the first
-// day ever logged, whichever is later, and needs 3 days of data.
-export function currentPeriod(config, days, now = new Date()) {
+// day ever logged, whichever is later, and needs 3 days of data. The rest of the period is priced
+// at today's rate, or with time bands, at the average price paid so far.
+export function currentPeriod(config, days, now = new Date(), hours = []) {
   const c = cycleOf(config, now);
-  const t = cycleTotals(config, days).get(c.k) || emptyTotals();
+  const t = cycleTotals(config, days, hours).get(c.k) || emptyTotals();
   const firstLogged = days.length ? parseKey(days[0][0]) : now;
   const from = firstLogged > c.start ? firstLogged : c.start;
   const elapsed = Math.max(0, (now - from) / DAY_MS);
@@ -135,7 +178,8 @@ export function currentPeriod(config, days, now = new Date()) {
   let projKWh = null, projCost = null;
   if (elapsed >= 3) {
     projKWh = t.wall / elapsed * c.days;
-    const r = rateFor(config.prices, dateKey(now));
+    let r = rateFor(config.prices, dateKey(now));
+    if (hasBands(priceOn(config.prices, dateKey(now))) && t.wall > 0) r = t.cost / t.wall;
     if (r !== null) projCost = t.cost + Math.max(0, projKWh - t.wall) * r;
   }
   return { c, t, dayNo, projKWh, projCost };
@@ -197,8 +241,8 @@ export function histSummary(days, hist, now = new Date()) {
 }
 
 // ---------- games ----------
-// A session counts on the day it started, and its cost uses that day's price.
-export const sessCost = (config, s) => costOf(config, s[1].slice(0, 10), s[4]);
+// A session counts on the day it started, and its cost uses the price at the hour it started.
+export const sessCost = (config, s) => costOf(config, s[1].slice(0, 10), s[4], +s[1].slice(11, 13));
 
 // One entry per game, played or installed: { name, hours, kwh, cost, sessions, last, source,
 // installed, playing, avgW, costPerHour }. Most played first; games not played yet come last.

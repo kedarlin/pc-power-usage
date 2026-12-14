@@ -4,7 +4,7 @@ import { html, useState, useRef } from './vendor/preact-htm.js';
 import { Card, BarChart, TipRow } from './ui.js';
 import {
   dateKey, parseKey, pad, fmtKWh, fmtDur, fmtHrs, fmtDay, histSummary, heatLevel, monthStart, daysIn, mondayOffset,
-  MONTHS, MONTHS_LONG, WEEKDAYS, DAYS,
+  hourlyCosts, MONTHS, MONTHS_LONG, WEEKDAYS, DAYS,
 } from './lib.js';
 import { dayTip } from './overview.js';
 
@@ -17,6 +17,7 @@ export function History({ data }) {
   const [img, setImg] = useState(null);   // { url, blob, name, canShare }
   const days = new Map(data.days.map(r => [r[0], r]));
   const cfg = data.config;
+  const hourly = hourlyCosts(cfg, data.hours || []);
   const sum = histSummary(data.days, hist, now);
   const st = sum.st;
   const isMonth = hist.mode === 'month';
@@ -122,7 +123,7 @@ export function History({ data }) {
           onPick=${i => setHist({ ...hist, sel: dateKey(new Date(hist.y, hist.m, i + 1)) })}
           items=${Array.from({ length: sum.n }, (_, i) => {
             const d = new Date(hist.y, hist.m, i + 1), r = days.get(dateKey(d));
-            return { v: r ? r[4] : 0, label: i === 0 || (i + 1) % 5 === 0 ? String(i + 1) : '', tip: dayTip(cfg, d, r) };
+            return { v: r ? r[4] : 0, label: i === 0 || (i + 1) % 5 === 0 ? String(i + 1) : '', tip: dayTip(cfg, d, r, hourly) };
           })} />
       <//>`
     : html`
