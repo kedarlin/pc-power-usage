@@ -186,6 +186,26 @@ function Get-PeriodStatus($Days, $Cfg, [DateTime]$Now) {
     @{ Cycle = $c; WallKWh = $wall; Cost = $(if ($priced) { $cost } else { $null }); ProjCost = $proj }
 }
 
+# ---- graphics card busy while you're away --------------------------------------------------
+# While the PC is idle (no keyboard or mouse), a graphics card normally drops to its own idle
+# draw, the lowest reading it gives. If it keeps drawing well above that, something is still
+# running on it: a game left open, a video render, a miner. "Busy" is at least 40 W and at least
+# 3 times the lowest reading, so a card that idles high (several monitors) doesn't count.
+
+$GpuAwakeMinWatts = 40
+$GpuAwakeAlertMinutes = 15
+
+function Test-GpuAwake([double]$Watts, $FloorWatts) {
+    $floor = if ($null -eq $FloorWatts) { 0.0 } else { [double]$FloorWatts }
+    $Watts -ge [Math]::Max($GpuAwakeMinWatts, 3 * $floor)
+}
+
+# The notification after the card has been busy for $Minutes of idle time.
+function Get-GpuAwakeAlert([double]$Watts, [double]$Minutes) {
+    @{ Title = 'Graphics card busy while you''re away'
+       Text  = "It has drawn about $([Math]::Round($Watts)) W for $([Math]::Floor($Minutes)) minutes with no keyboard or mouse use. A game or app may still be running." }
+}
+
 # Which budget alerts apply right now: @(@{ Key; Title; Text }). Key identifies the alert
 # (period + kind + budget) so the logger sends each one only once.
 function Get-BudgetAlerts($Status, [double]$Budget, [string]$Currency) {
@@ -209,9 +229,11 @@ function Get-BudgetAlerts($Status, [double]$Budget, [string]$Currency) {
 # to daily.csv as hours / kWh. Rows from older versions with only the first five columns load
 # with zeros for the rest.
 
-$DailyHeader = 'Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh'
+# AwakeHours/AwakeKWh: idle time while the graphics card stayed busy (see Test-GpuAwake), part
+# of IdleHours/IdleKWh. Older files have fewer columns; the missing ones load as 0.
+$DailyHeader = 'Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh,AwakeHours,AwakeKWh'
 
-function New-DayRecord { @{ OnSec = 0.0; CpuWh = 0.0; GpuWh = 0.0; WallWh = 0.0; IdleSec = 0.0; IdleWh = 0.0; MonitorWh = 0.0 } }
+function New-DayRecord { @{ OnSec = 0.0; CpuWh = 0.0; GpuWh = 0.0; WallWh = 0.0; IdleSec = 0.0; IdleWh = 0.0; MonitorWh = 0.0; AwakeSec = 0.0; AwakeWh = 0.0 } }
 
 # Parses daily.csv lines (header included): @{ Rows = hashtable; Bad = @(bad lines) }
 function ConvertFrom-DailyCsv([string[]]$Lines) {
@@ -222,9 +244,10 @@ function ConvertFrom-DailyCsv([string[]]$Lines) {
         $p = $line.Split(',')
         try {
             if ($p.Count -lt 5 -or -not (Test-DateKey $p[0])) { throw 'bad line' }
-            $v = @(for ($i = 1; $i -le 7; $i++) { if ($i -lt $p.Count) { [double]::Parse($p[$i], $Inv) } else { 0.0 } })
+            $v = @(for ($i = 1; $i -le 9; $i++) { if ($i -lt $p.Count) { [double]::Parse($p[$i], $Inv) } else { 0.0 } })
             $days[$p[0]] = @{ OnSec = $v[0] * 3600; CpuWh = $v[1] * 1000; GpuWh = $v[2] * 1000; WallWh = $v[3] * 1000
-                              IdleSec = $v[4] * 3600; IdleWh = $v[5] * 1000; MonitorWh = $v[6] * 1000 }
+                              IdleSec = $v[4] * 3600; IdleWh = $v[5] * 1000; MonitorWh = $v[6] * 1000
+                              AwakeSec = $v[7] * 3600; AwakeWh = $v[8] * 1000 }
         } catch { $bad += $line }
     }
     @{ Rows = $days; Bad = $bad }
@@ -236,7 +259,8 @@ function Format-DailyCsv($Days) {
     foreach ($key in ($Days.Keys | Sort-Object)) {
         $d = $Days[$key]
         [void]$sb.AppendLine((@($key, (Num ($d.OnSec / 3600) 3), (Num ($d.CpuWh / 1000) 4), (Num ($d.GpuWh / 1000) 4),
-            (Num ($d.WallWh / 1000) 4), (Num ($d.IdleSec / 3600) 3), (Num ($d.IdleWh / 1000) 4), (Num ($d.MonitorWh / 1000) 4)) -join ','))
+            (Num ($d.WallWh / 1000) 4), (Num ($d.IdleSec / 3600) 3), (Num ($d.IdleWh / 1000) 4), (Num ($d.MonitorWh / 1000) 4),
+            (Num ($d.AwakeSec / 3600) 3), (Num ($d.AwakeWh / 1000) 4)) -join ','))
     }
     $sb.ToString()
 }

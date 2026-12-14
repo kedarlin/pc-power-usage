@@ -379,6 +379,12 @@ function PcSettings({ data, refresh }) {
       <p class="help">${config.idleTimerOk
         ? 'The PC counts as idle after that long without keyboard or mouse input.'
         : 'Idle detection isn’t available on this PC, so the PC never counts as idle.'}</p>
+      ${config.idleTimerOk && html`<div class="list"><div class="li">
+        <div class="grow"><b>Graphics card busy while you're away</b>
+          <div class="note">A Windows notification when the graphics card keeps working for 15 minutes while the PC is idle, such as a game left open. Saves at once.</div></div>
+        <${Switch} on=${config.gpuAwakeAlert} label="Graphics card busy while you're away" disabled=${st.busy}
+          onChange=${on => save({ gpuAwakeAlert: on })} />
+      </div></div>`}
 
       <${Calibration} data=${data} draft=${draft} apply=${r => { setDraft({ ...draft, cpuMaxWatts: String(r.cpuMaxWatts), otherWatts: String(r.otherWatts) }); setDirty(true); }} />
 

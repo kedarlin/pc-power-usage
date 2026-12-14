@@ -4,7 +4,7 @@ import { html } from './vendor/preact-htm.js';
 import { PageTop, Card, Rows, Pill, BarChart, TipRow } from './ui.js';
 import {
   dateKey, pad, fmtKWh, fmtDur, money, hasPrice, costOf, rateFor, co2, fmtCo2, currentPeriod, cycleTotals,
-  cycleAt, cycleIndex, cycleLabel, budgetState, playStats, periodWord, isCalendar,
+  cycleAt, cycleIndex, cycleLabel, budgetState, playStats, periodWord, isCalendar, idleInsight, sleepWords,
 } from './lib.js';
 import { BUDGET_WORDS, PeriodDays } from './overview.js';
 
@@ -30,6 +30,28 @@ function BudgetCard({ cfg, cost, projCost }) {
       ['Projected', projCost !== null ? money(cfg, projCost) : '–'],
       ['Left', money(cfg, Math.max(0, b - cost))],
     ]} />
+  <//>`;
+}
+
+// Time away from the PC this period, in plain sentences: what idle time cost, whether the
+// graphics card kept working, and what Windows' sleep setting would change.
+function AwayCard({ cfg, t, word, priced }) {
+  const x = idleInsight(cfg, t, cfg.sleepAfterMin);
+  const amount = (kwh, cost) => priced ? money(cfg, cost) : fmtKWh(kwh) + ' kWh';
+  const where = 'Windows Settings > System > Power';
+  return html`<${Card} icon="moon" title="Time away from the PC" sub=${'This ' + word + ' · no keyboard or mouse for ' + cfg.idleMinutes + '+ minutes'} class="mb">
+    <div class="insights">
+      <p>${x.idleH > 0
+        ? html`The PC sat idle for <b>${fmtDur(x.idleH)}</b>, which cost <b>${amount(x.idleKWh, x.idleCost)}</b>: ${Math.round(x.share * 100)}% of ${priced ? 'the bill' : 'its energy'} so far.`
+        : 'No idle time yet this ' + word + '.'}</p>
+      ${x.awakeH >= 1 / 60 && html`<p><${Pill} kind="warn">Graphics card busy while away<//>
+        For <b>${fmtDur(x.awakeH)}</b> of that, the graphics card kept working (${amount(x.awakeKWh, x.awakeCost)}): a game or app was probably left running.</p>`}
+      ${x.advice === 'never' && html`<p>Windows is set to <b>never sleep</b>. Letting it sleep after 15–30 minutes would have saved up to about
+        <b>${amount(x.saveKWh, x.saveCost)}</b>. Change it in ${where}.</p>`}
+      ${x.advice === 'late' && html`<p>Windows puts the PC to sleep <b>${sleepWords(cfg.sleepAfterMin)}</b>. A shorter time, like 30 minutes,
+        would have saved up to about <b>${amount(x.saveKWh, x.saveCost)}</b>. Change it in ${where}.</p>`}
+      ${x.advice === 'ok' && html`<p>Windows puts the PC to sleep <b>${sleepWords(cfg.sleepAfterMin)}</b>, which keeps idle time short.</p>`}
+    </div>
   <//>`;
 }
 
@@ -117,6 +139,8 @@ export function Bill({ data, games }) {
         </div>`)}
       </div>
     <//>
+
+    ${data.config.idleTimerOk && html`<${AwayCard} cfg=${cfg} t=${t} word=${word} priced=${priced} />`}
 
     <div class="grid g2">
       <${Card} icon="calendar" title="Per day" sub="kWh at the wall">

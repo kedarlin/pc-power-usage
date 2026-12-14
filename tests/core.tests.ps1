@@ -118,6 +118,8 @@ Check 'no budget: no alert' @(Get-BudgetAlerts $st 0 'Rs ').Count 0
 $old = ConvertFrom-DailyCsv @('Date,OnHours,CpuKWh,GpuKWh,WallKWh', '2026-11-10,3.000,0.1000,0.2000,0.5000')
 Check 'old 5-column rows load' $old.Rows['2026-11-10'].WallWh 500
 Check 'old rows get zero idle' $old.Rows['2026-11-10'].IdleSec 0
+$eight = ConvertFrom-DailyCsv @('Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh', '2026-11-10,3,0.1,0.2,0.5,1,0.1,0.05')
+Check 'rows from before the awake columns load' "$($eight.Rows['2026-11-10'].MonitorWh) $($eight.Rows['2026-11-10'].AwakeSec) $($eight.Rows['2026-11-10'].AwakeWh)" '50 0 0'
 
 $bad = ConvertFrom-DailyCsv @('header', '2026-11-10,1,2', 'not-a-date,1,1,1,1', '2026-11-11,1,x,1,1', '')
 Check 'bad lines are reported, blank lines ignored' $bad.Bad.Count 3
@@ -125,10 +127,24 @@ Check 'bad lines are skipped' $bad.Rows.Count 0
 
 $d = New-DayRecord
 $d.OnSec = 7200; $d.CpuWh = 150; $d.GpuWh = 250; $d.WallWh = 600; $d.IdleSec = 1800; $d.IdleWh = 80; $d.MonitorWh = 40
+$d.AwakeSec = 900; $d.AwakeWh = 50
 $text = Format-DailyCsv @{ '2026-11-15' = $d }
-Check 'daily.csv format' ($text.Trim() -split "`r?`n")[1] '2026-11-15,2.000,0.1500,0.2500,0.6000,0.500,0.0800,0.0400'
+Check 'daily.csv header' ($text.Trim() -split "`r?`n")[0] 'Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh,AwakeHours,AwakeKWh'
+Check 'daily.csv format' ($text.Trim() -split "`r?`n")[1] '2026-11-15,2.000,0.1500,0.2500,0.6000,0.500,0.0800,0.0400,0.250,0.0500'
 $back = (ConvertFrom-DailyCsv ($text.Trim() -split "`r?`n")).Rows['2026-11-15']
-Check 'daily.csv round trip' "$($back.OnSec) $($back.WallWh) $($back.IdleSec) $($back.IdleWh) $($back.MonitorWh)" '7200 600 1800 80 40'
+Check 'daily.csv round trip' "$($back.OnSec) $($back.WallWh) $($back.IdleSec) $($back.IdleWh) $($back.MonitorWh) $($back.AwakeSec) $($back.AwakeWh)" '7200 600 1800 80 40 900 50'
+
+# ---- graphics card busy while you're away ---------------------------------------------------
+
+Check 'a card at its idle draw is not busy' (Test-GpuAwake 12 10) $false
+Check 'below 40 W is never busy' (Test-GpuAwake 39 5) $false
+Check 'at 40 W over a low idle draw is busy' (Test-GpuAwake 40 8) $true
+Check 'a card that idles high needs 3 times its idle draw' (Test-GpuAwake 100 35) $false
+Check 'and is busy above that' (Test-GpuAwake 105 35) $true
+Check 'no floor yet: 40 W counts' (Test-GpuAwake 45 $null) $true
+$ga = Get-GpuAwakeAlert 142.6 15.4
+Check 'alert title' $ga.Title 'Graphics card busy while you''re away'
+Check 'alert text' $ga.Text 'It has drawn about 143 W for 15 minutes with no keyboard or mouse use. A game or app may still be running.'
 
 $hours = @{ '2026-11-15 09' = 120.5; '2026-11-15 23' = 10 }
 $htext = Format-HourlyCsv $hours

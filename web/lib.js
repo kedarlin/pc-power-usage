@@ -3,8 +3,9 @@
 //
 // Data from the logger (/api/live):
 //   config: { currency, prices: [{from: 'yyyy-MM-dd' or '', rate}], billCycleStart, billCycleMonths,
-//             budget, co2KgPerKWh, idleMinutes, monitorWatts, ... }
-//   days:   [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh]
+//             budget, co2KgPerKWh, idleMinutes, monitorWatts, sleepAfterMin, gpuAwakeAlert, ... }
+//   days:   [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh, awakeHours, awakeKWh]
+//           (awake: idle time while the graphics card stayed busy, part of idle; older rows lack it)
 //   hours:  [date, hour, wallKWh]
 // and /api/games:
 //   sessions: [game, start, end, hours, kWh], times local 'yyyy-MM-ddTHH:mm:ss', oldest first
@@ -128,16 +129,17 @@ export function cycleLabel(config, c) {
 export const periodWord = config => isCalendar(config) ? 'month' : 'bill period';
 
 // ---------- totals ----------
-export const emptyTotals = () => ({ days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0, idleH: 0, idleKWh: 0, idleCost: 0, mon: 0 });
+export const emptyTotals = () => ({ days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0, idleH: 0, idleKWh: 0, idleCost: 0, mon: 0, awakeH: 0, awakeKWh: 0, awakeCost: 0 });
 
 // Totals per bill period, keyed by period index. Cost uses each day's own price.
 export function cycleTotals(config, days) {
   const cycles = new Map();
-  for (const [date, on, cpu, gpu, wall, idleH = 0, idleKWh = 0, mon = 0] of days) {
+  for (const [date, on, cpu, gpu, wall, idleH = 0, idleKWh = 0, mon = 0, awakeH = 0, awakeKWh = 0] of days) {
     const k = cycleIndex(config, parseKey(date));
     const t = cycles.get(k) || emptyTotals();
     t.days++; t.on += on; t.cpu += cpu; t.gpu += gpu; t.wall += wall;
-    t.idleH += idleH; t.idleKWh += idleKWh; t.mon += mon;
+    t.idleH += idleH; t.idleKWh += idleKWh; t.mon += mon; t.awakeH += awakeH; t.awakeKWh += awakeKWh;
+    t.awakeCost += costOf(config, date, awakeKWh) || 0;
     t.cost += costOf(config, date, wall) || 0;
     t.idleCost += costOf(config, date, idleKWh) || 0;
     cycles.set(k, t);
@@ -162,6 +164,32 @@ export function currentPeriod(config, days, now = new Date()) {
     if (r !== null) projCost = t.cost + Math.max(0, projKWh - t.wall) * r;
   }
   return { c, t, dayNo, projKWh, projCost };
+}
+
+// ---------- time away from the PC ----------
+// What a sleeping desktop draws at the wall, roughly.
+export const SLEEP_WATTS = 2;
+// "never", "after 30 minutes", "after 2 hours"
+export function sleepWords(min) {
+  if (min === 0) return 'never';
+  if (min < 60) return 'after ' + plural(Math.round(min), 'minute');
+  const h = Math.round(min / 6) / 10;
+  return 'after ' + (Number.isInteger(h) ? plural(h, 'hour') : h + ' hours');
+}
+// Idle time in a period's totals, and what sleep would have saved. sleep (Windows' "sleep after",
+// in minutes; 0 = never, null = unknown) gives the advice: 'never' | 'late' (over an hour) | 'ok'
+// | null. The saving is "up to": the idle energy, less what the PC would draw asleep, for every
+// idle hour; each idle stretch's first minutes before sleep would still be spent.
+export function idleInsight(config, t, sleep) {
+  const share = t.wall > 0 ? t.idleKWh / t.wall : 0;
+  const advice = sleep === null || sleep === undefined ? null : sleep === 0 ? 'never' : sleep > 60 ? 'late' : 'ok';
+  const saveKWh = Math.max(0, t.idleKWh - t.idleH * SLEEP_WATTS / 1000);
+  const rate = t.idleKWh > 0 ? t.idleCost / t.idleKWh : 0;
+  return {
+    idleH: t.idleH, idleKWh: t.idleKWh, idleCost: t.idleCost, share,
+    awakeH: t.awakeH, awakeKWh: t.awakeKWh, awakeCost: t.awakeCost,
+    advice, saveKWh, saveCost: hasPrice(config) ? saveKWh * rate : null,
+  };
 }
 
 // 'ok' | 'warn' (heading over) | 'over' | null (no budget)

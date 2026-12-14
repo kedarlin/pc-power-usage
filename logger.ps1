@@ -100,6 +100,7 @@ $DefaultConfig = [ordered]@{
     Budget          = 0     # per bill period; 0 = no budget alerts
     Co2KgPerKWh     = 0     # grid emission factor; 0 = don't show CO2
     Theme           = 'auto'  # dashboard colours: auto (follows Windows), sand, sage or midnight
+    GpuAwakeAlert   = $true   # notify when the graphics card stays busy while you're away
 }
 $Themes = @('auto', 'sand', 'sage', 'midnight')
 # Prices and Parts are lists (see core.ps1), and so are GamesFolders, GameLaunchers and
@@ -170,6 +171,8 @@ function Read-Config {
     }
     $cfg.Theme = ([string]$cfg.Theme).ToLowerInvariant()
     if ($Themes -notcontains $cfg.Theme) { $cfg.Theme = 'auto' }
+    # Only false (or "false") turns it off; [string]$false is "False".
+    $cfg.GpuAwakeAlert = [string]$cfg.GpuAwakeAlert -ne 'false'
     $cfg
 }
 
@@ -209,6 +212,7 @@ function Write-Config($Cfg) {
         '  "Budget": ' + (JsonNum $Cfg.Budget) + ','
         '  "Co2KgPerKWh": ' + (JsonNum $Cfg.Co2KgPerKWh) + ','
         '  "Theme": "' + $Cfg.Theme + '",'
+        '  "GpuAwakeAlert": ' + $(if ($Cfg.GpuAwakeAlert) { 'true' } else { 'false' }) + ','
         '  "GamesFolders": [' + (@($Cfg.GamesFolders | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + '],'
         '  "GameLaunchers": [' + (@($Cfg.GameLaunchers | ForEach-Object { '"' + $_ + '"' }) -join ', ') + '],'
         '  "GamesIgnored": [' + (@($Cfg.GamesIgnored | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + ']'
@@ -332,6 +336,40 @@ function Get-IdleSeconds {
     try { [PowerUsage.UserInput]::IdleSeconds() } catch { 0.0 }
 }
 
+# After how many minutes Windows puts the PC to sleep when plugged in (the active power plan's
+# "sleep after" setting), read through the power API: 0 = never, $null = unknown.
+$SleepReadOk = $false
+try {
+    Add-Type -Namespace PowerUsage -Name PowerPlan -MemberDefinition @'
+[DllImport("powrprof.dll")]
+static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr scheme);
+[DllImport("powrprof.dll")]
+static extern uint PowerReadACValueIndex(IntPtr root, IntPtr scheme, ref Guid subgroup, ref Guid setting, out uint value);
+[DllImport("kernel32.dll")]
+static extern IntPtr LocalFree(IntPtr mem);
+public static long SleepAfterSeconds() {
+    IntPtr scheme;
+    if (PowerGetActiveScheme(IntPtr.Zero, out scheme) != 0) return -1;
+    try {
+        Guid sleep = new Guid("238c9fa8-0aad-41ed-83f4-97be242c8f20");
+        Guid standbyIdle = new Guid("29f6c1db-86da-48c5-9fdb-f2b67b1f44da");
+        uint value;
+        if (PowerReadACValueIndex(IntPtr.Zero, scheme, ref sleep, ref standbyIdle, out value) != 0) return -1;
+        return value;
+    } finally { LocalFree(scheme); }
+}
+'@
+    $SleepReadOk = $true
+} catch { Write-Log "sleep setting unavailable: $_" }
+
+function Get-SleepAfterMinutes {
+    if (-not $SleepReadOk) { return $null }
+    try {
+        $s = [PowerUsage.PowerPlan]::SleepAfterSeconds()
+        if ($s -lt 0) { $null } else { [Math]::Round($s / 60, 1) }
+    } catch { $null }
+}
+
 # ---- games --------------------------------------------------------------------------------
 
 # Full path of a running program's exe. PowerShell's own Process.Path asks for more access than
@@ -443,6 +481,9 @@ $histCpu  = New-Object 'System.Collections.Generic.List[double]'
 $histGpu  = New-Object 'System.Collections.Generic.List[double]'
 $histWall = New-Object 'System.Collections.Generic.List[double]'
 $lastSampleUtc = [DateTime]::UtcNow
+$GpuFloorW = $null        # the lowest GPU reading this run: the card's own idle draw
+$AwakeSinceUtc = $null    # when the card started being busy during this idle stretch
+$AwakeAlerted = $false    # already notified during this idle stretch
 
 function Add-Sample {
     $nowUtc = [DateTime]::UtcNow
@@ -479,6 +520,23 @@ function Add-Sample {
     $d.WallWh    += $wallWh
     $d.MonitorWh += $monW * $dt / 3600
     if ($idle) { $d.IdleSec += $dt; $d.IdleWh += $wallWh }
+    if ($null -ne $gpu -and $gpu -gt 0 -and ($null -eq $script:GpuFloorW -or $gpu -lt $script:GpuFloorW)) { $script:GpuFloorW = $gpu }
+    $awake = $idle -and $null -ne $gpu -and (Test-GpuAwake $gpu $script:GpuFloorW)
+    if ($awake) {
+        $d.AwakeSec += $dt; $d.AwakeWh += $wallWh
+        if ($null -eq $script:AwakeSinceUtc) { $script:AwakeSinceUtc = $nowUtc }
+        $mins = ($nowUtc - $script:AwakeSinceUtc).TotalMinutes
+        if (-not $script:AwakeAlerted -and $mins -ge $GpuAwakeAlertMinutes) {
+            $script:AwakeAlerted = $true
+            $alert = Get-GpuAwakeAlert $gpu $mins
+            Write-Log "gpu busy while idle: $($alert.Text)"
+            if ($cfg.GpuAwakeAlert) { Show-Toast $alert.Title $alert.Text }
+        }
+    } else {
+        $script:AwakeSinceUtc = $null
+        # One notification per time away: it can come again once you've been back.
+        if (-not $idle) { $script:AwakeAlerted = $false }
+    }
     $hourKey = $key + ' ' + $now.ToString('HH', $Inv)
     $Hours[$hourKey] = [double]$Hours[$hourKey] + $wallWh
 
@@ -491,7 +549,8 @@ function Add-Sample {
 
     $ms = [double][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $script:Live = @{ T = $ms; CpuW = $cpuW; GpuW = $gpuW; MonW = $monW; WallW = $wallW; CpuUtil = $util
-                      GpuOk = ($null -ne $gpu); Idle = $idle; IdleSec = $idleSec; Playing = $playing }
+                      GpuOk = ($null -ne $gpu); Idle = $idle; IdleSec = $idleSec; Playing = $playing
+                      Awake = $awake; AwakeSec = $(if ($awake) { ($nowUtc - $script:AwakeSinceUtc).TotalSeconds } else { 0.0 }) }
     $histT.Add($ms); $histCpu.Add($cpuW); $histGpu.Add($gpuW); $histWall.Add($wallW)
     while ($histT.Count -gt 0 -and $histT[0] -lt $ms - $HistoryMs) {
         $histT.RemoveAt(0); $histCpu.RemoveAt(0); $histGpu.RemoveAt(0); $histWall.RemoveAt(0)
@@ -515,11 +574,13 @@ function Get-NowJson {
     '{"t":' + (Num $Live.T 0) + ',"cpuW":' + (Num $Live.CpuW 1) + ',"gpuW":' + (Num $Live.GpuW 1) +
         ',"monW":' + (Num $Live.MonW 1) + ',"wallW":' + (Num $Live.WallW 1) + ',"cpuUtil":' + (Num $Live.CpuUtil 1) +
         ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) +
+        ',"gpuAwake":' + (JsonBool $Live.Awake) + ',"awakeSec":' + (Num $Live.AwakeSec 0) +
         ',"playing":[' + (@($Live.Playing | ForEach-Object { ConvertTo-JsonString $_ }) -join ',') + ']}'
 }
 
 function Get-LiveJson {
     $now = Get-NowJson
+    $sleepMin = Get-SleepAfterMinutes
     $parts = @($cfg.Parts | ForEach-Object { '{"name":' + (ConvertTo-JsonString $_.Name) + ',"watts":' + (JsonNum $_.Watts) + '}' })
     $config = '{"sampleSeconds":' + (JsonNum $cfg.SampleSeconds) + ',"cpuIdleWatts":' + (JsonNum $cfg.CpuIdleWatts) +
               ',"cpuMaxWatts":' + (JsonNum $cfg.CpuMaxWatts) + ',"otherWatts":' + (JsonNum $cfg.OtherWatts) +
@@ -529,15 +590,17 @@ function Get-LiveJson {
               ',"currency":' + (ConvertTo-JsonString $cfg.Currency) +
               ',"prices":[' + (@($cfg.Prices | ForEach-Object { '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + '}' }) -join ',') + ']' +
               ',"billCycleStart":"' + $cfg.BillCycleStart + '","billCycleMonths":' + $cfg.BillCycleMonths +
-              ',"budget":' + (JsonNum $cfg.Budget) + ',"co2KgPerKWh":' + (JsonNum $cfg.Co2KgPerKWh) + ',"theme":"' + $cfg.Theme + '"}'
+              ',"budget":' + (JsonNum $cfg.Budget) + ',"co2KgPerKWh":' + (JsonNum $cfg.Co2KgPerKWh) + ',"theme":"' + $cfg.Theme + '"' +
+              ',"gpuAwakeAlert":' + (JsonBool $cfg.GpuAwakeAlert) + ',"sleepAfterMin":' + $(if ($null -eq $sleepMin) { 'null' } else { JsonNum $sleepMin }) + '}'
     $history = '{"t":' + (ConvertTo-JsonArray $histT 0) + ',"cpu":' + (ConvertTo-JsonArray $histCpu 1) +
                ',"gpu":' + (ConvertTo-JsonArray $histGpu 1) + ',"wall":' + (ConvertTo-JsonArray $histWall 1) + '}'
-    # days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh]
+    # days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh, awakeHours, awakeKWh]
     $rows = foreach ($key in ($Days.Keys | Sort-Object)) {
         $d = $Days[$key]
         '["' + $key + '",' + (Num ($d.OnSec / 3600) 4) + ',' + (Num ($d.CpuWh / 1000) 5) + ',' +
             (Num ($d.GpuWh / 1000) 5) + ',' + (Num ($d.WallWh / 1000) 5) + ',' + (Num ($d.IdleSec / 3600) 4) + ',' +
-            (Num ($d.IdleWh / 1000) 5) + ',' + (Num ($d.MonitorWh / 1000) 5) + ']'
+            (Num ($d.IdleWh / 1000) 5) + ',' + (Num ($d.MonitorWh / 1000) 5) + ',' + (Num ($d.AwakeSec / 3600) 4) + ',' +
+            (Num ($d.AwakeWh / 1000) 5) + ']'
     }
     # hours rows (recent days only): [date, hour, wallKWh]
     $cutoff = ConvertTo-DateKey (Get-Date).AddDays(-$HourlyDaysSent)
@@ -643,6 +706,10 @@ function Save-Settings($Context) {
             $new.GameLaunchers = @($GameLaunchers.Keys | Where-Object { $on -contains $_ })
         }
         if ($sent -contains 'gamesIgnored') { $new.GamesIgnored = @(ConvertTo-GameNameList $in.gamesIgnored) }
+        if ($sent -contains 'gpuAwakeAlert') {
+            if ($in.gpuAwakeAlert -isnot [bool]) { throw 'gpuAwakeAlert must be true or false' }
+            $new.GpuAwakeAlert = $in.gpuAwakeAlert
+        }
     } catch { Send-Error $Context 400 "$($_.Exception.Message)"; return }
 
     try { Write-Config $new } catch {
