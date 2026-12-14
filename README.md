@@ -170,6 +170,9 @@ result.
   rate of the **highest slab** your home reaches. The PC's units come on top of everything
   else in the house, so that's the rate they're actually charged at. Leave out fixed charges,
   which you'd pay anyway.
+- **Prices by time of day** (optional), for time-of-use tariffs that charge more at peak hours
+  or less at night: add the hours and their price, e.g. 18:00 to 22:00 at 12. Hours you don't
+  list cost the normal price. A band can run past midnight (22:00 to 06:00).
 - **Bill period:** the start date of any bill (e.g. the last meter-reading date) and whether
   you're billed every month or every 2 months. Leave the date empty for calendar months.
 - **Budget** per bill period (see [Budget alerts](#budget-alerts)).
@@ -184,6 +187,13 @@ spent while idle. The history table gives one row per bill period.
 **Price changes don't rewrite history.** When your tariff changes, add the new price from the
 date it starts: each day is costed at the price that applied on that day. The first price
 also covers any days logged before it.
+
+**With prices by time of day,** each hour is costed at its own price, using the hourly totals
+the dashboard gets for the last 70 days (enough for the current bill period); older periods
+in the history table use the normal price. A game session is costed at the price of the hour
+it started in. "Right now" on the Bill page shows the price for the current
+hour and when it changes next. The projection prices the rest of the period at the average
+you've paid so far, since that reflects when you use the PC.
 
 A start day that a month doesn't have (e.g. the 31st) falls on the last day of that month.
 Days are counted from midnight, so a period can be off from your meter reading by a few
@@ -336,7 +346,7 @@ falls back to its default.
 | `SampleSeconds` | `5` | how often to take a reading (1-60) |
 | `Port` | `47800` | dashboard port (needs a restart: run `uninstall.ps1` then `install.ps1`) |
 | `Currency` | `""` | shown before amounts, e.g. `"Rs "` |
-| `Prices` | `[]` | price history, e.g. `[{ "From": "", "Rate": 8 }, { "From": "2027-04-01", "Rate": 9 }]` |
+| `Prices` | `[]` | price history, e.g. `[{ "From": "", "Rate": 8 }, { "From": "2027-04-01", "Rate": 9 }]`. A price can have `"Bands": [{ "From": 18, "To": 22, "Rate": 12 }]`: hours `From` (0-23) up to `To` (1-24, at or before `From` wraps past midnight) at their own price, at most 12, not overlapping |
 | `BillCycleStart` | `""` | start date (`yyyy-MM-dd`) of any bill period; empty = calendar months |
 | `BillCycleMonths` | `1` | `1` for monthly bills, `2` for bills every two months |
 | `Budget` | `0` | budget per bill period for notifications; `0` = off |

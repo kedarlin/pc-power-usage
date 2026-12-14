@@ -3,7 +3,7 @@
 // their button. Every open dashboard tab updates straight away.
 import { html, useState, useEffect } from './vendor/preact-htm.js';
 import { PageTop, Card, saveSettings } from './ui.js';
-import { dateKey, parseKey, fmtDay, fmtW, calibrate, SOURCE_NAMES, plural } from './lib.js';
+import { dateKey, parseKey, fmtDay, fmtW, fmtHour, inBand, calibrate, SOURCE_NAMES, plural } from './lib.js';
 
 // The desktop app shows the dashboard in WebView2, which gives the page this message channel to
 // the app. In a normal browser it's missing, and so is the App tab.
@@ -67,9 +67,12 @@ function Appearance({ config, refresh }) {
   <//>`;
 }
 
+// "18:00-22:00 Rs 12, other hours Rs 8", for screen readers.
+const bandSummary = (p, cur) => (p.bands || []).map(b => fmtHour(b.from) + ' to ' + fmtHour(b.to) + ' ' + cur + b.rate).concat('other hours ' + cur + p.rate).join(', ');
+
 // The bill form keeps its own draft; it follows changes made elsewhere until you start editing.
 const draftOf = c => ({
-  currency: c.currency, prices: c.prices.map(p => ({ ...p })), billCycleMonths: String(c.billCycleMonths), billCycleStart: c.billCycleStart,
+  currency: c.currency, prices: c.prices.map(p => ({ ...p, bands: (p.bands || []).map(b => ({ ...b })) })), billCycleMonths: String(c.billCycleMonths), billCycleStart: c.billCycleStart,
   budget: c.budget > 0 ? String(c.budget) : '', co2KgPerKWh: c.co2KgPerKWh > 0 ? String(c.co2KgPerKWh) : '',
 });
 
@@ -78,27 +81,53 @@ function BillSettings({ config, refresh }) {
   const [dirty, setDirty] = useState(false);
   const [newRate, setNewRate] = useState('');
   const [newFrom, setNewFrom] = useState(dateKey(new Date()));
+  const [band, setBand] = useState({ from: '18', to: '22', rate: '' });
   const [err, setErr] = useState('');
   const [st, save] = useSave(refresh);
   const key = JSON.stringify(draftOf(config));
   useEffect(() => { if (!dirty) setDraft(draftOf(config)); }, [key]);
   const set = (k, v) => { setDraft({ ...draft, [k]: v }); setDirty(true); };
 
-  // Adds the typed price; the first price covers every day, so it needs no date.
+  // Adds the typed price; the first price covers every day, so it needs no date. A new price
+  // keeps the newest one's times of day, which usually stay when a tariff's prices change.
   const addPrice = () => {
     const rate = parseFloat(newRate);
     if (!(rate >= 0) || !isFinite(rate)) { setErr('Enter the price per kWh as a number, e.g. 8 or 7.5.'); return null; }
     const from = draft.prices.length ? newFrom : '';
     if (draft.prices.length && !from) { setErr('Pick the date the new price applies from.'); return null; }
-    const prices = [...draft.prices.filter(p => p.from !== from), { from, rate }].sort((a, b) => a.from.localeCompare(b.from));
+    const last = draft.prices[draft.prices.length - 1];
+    const bands = last ? (last.bands || []).map(b => ({ ...b })) : [];
+    const prices = [...draft.prices.filter(p => p.from !== from), { from, rate, bands }].sort((a, b) => a.from.localeCompare(b.from));
     setDraft({ ...draft, prices }); setDirty(true); setNewRate(''); setErr('');
     return prices;
   };
+
+  // Time-of-use prices: hours of the day with their own price, on the newest price.
+  const newest = draft.prices[draft.prices.length - 1];
+  const bands = newest ? newest.bands || [] : [];
+  const withBands = (prices, list) => prices.map((p, i) => i === prices.length - 1 ? { ...p, bands: list } : p);
+  const addBand = (prices = draft.prices) => {
+    const cur = prices[prices.length - 1].bands || [];
+    const b = { from: +band.from, to: +band.to, rate: parseFloat(band.rate) };
+    if (!(b.rate >= 0) || !isFinite(b.rate)) { setErr('Enter the price for those hours as a number, e.g. 12.'); return null; }
+    if (b.from === b.to % 24) { setErr('Pick an end time different from the start time.'); return null; }
+    if (cur.length >= 12) { setErr('That is the most times of day a price can have (12).'); return null; }
+    for (let h = 0; h < 24; h++) {
+      if (inBand(b, h) && cur.some(x => inBand(x, h))) { setErr('The hour from ' + fmtHour(h) + ' already has its own price. Remove it first, or pick other hours.'); return null; }
+    }
+    const next = withBands(prices, [...cur, b].sort((x, y) => x.from - y.from));
+    setDraft({ ...draft, prices: next }); setDirty(true); setBand({ ...band, rate: '' }); setErr('');
+    return next;
+  };
+  const removeBand = i => set('prices', withBands(draft.prices, bands.filter((_, j) => j !== i)));
+
   const submit = async e => {
     e.preventDefault();
-    // A price typed but not added yet counts, so "type a price, press Save" just works.
+    // A price (or a time-of-day price) typed but not added yet counts, so "type it, press Save"
+    // just works.
     let prices = draft.prices;
     if (newRate.trim() !== '') { prices = addPrice(); if (!prices) return; }
+    if (band.rate.trim() !== '' && prices.length) { prices = addBand(prices); if (!prices) return; }
     const ok = await save({
       currency: draft.currency, prices, billCycleMonths: Number(draft.billCycleMonths), billCycleStart: draft.billCycleStart,
       // Empty boxes mean "off".
@@ -119,7 +148,8 @@ function BillSettings({ config, refresh }) {
       ${draft.prices.length ? html`<div class="table-wrap"><table>
         <tr><th>Applies from</th><th>Price per kWh</th><th></th></tr>
         ${draft.prices.map((p, i) => html`<tr>
-          <td>${p.from ? fmtDay(parseKey(p.from)) + ' ' + p.from.slice(0, 4) : 'the start'}</td><td>${draft.currency + p.rate}</td>
+          <td>${p.from ? fmtDay(parseKey(p.from)) + ' ' + p.from.slice(0, 4) : 'the start'}</td>
+          <td>${draft.currency + p.rate}${p.bands && p.bands.length ? html`<span class="note"> · ${p.bands.map(b => fmtHour(b.from) + '–' + fmtHour(b.to) + ' ' + draft.currency + b.rate).join(', ')}</span>` : ''}</td>
           <td><button type="button" class="ghost" onClick=${() => set('prices', draft.prices.filter((_, j) => j !== i))}>Remove</button></td></tr>`)}
       </table></div>` : html`<p class="note">No price set yet.</p>`}
       <div class="form-row">
@@ -129,6 +159,35 @@ function BillSettings({ config, refresh }) {
           <input type="date" value=${newFrom} onInput=${e => setNewFrom(e.target.value)} /></label>`}
         <button type="button" onClick=${addPrice}>Add price</button>
       </div>
+
+      ${newest && html`
+        <div class="section-title">Prices by time of day <span class="note">(optional)</span></div>
+        <p class="help">If your tariff costs more at peak hours or less at night (time-of-use), add those hours and
+          their price. Hours you don't list cost ${draft.currency + newest.rate} per kWh. They apply to the newest price${newest.from ? ', from ' + fmtDay(parseKey(newest.from)) + ' ' + newest.from.slice(0, 4) : ''}.</p>
+        <div class="band-strip" role="img" aria-label=${bandSummary(newest, draft.currency)}>
+          ${Array.from({ length: 24 }, (_, h) => {
+            const b = bands.find(x => inBand(x, h)), r = b ? b.rate : newest.rate;
+            return html`<i class=${r > newest.rate ? 'hi' : r < newest.rate ? 'lo' : ''} title=${fmtHour(h) + '–' + fmtHour(h + 1) + ': ' + draft.currency + r + ' per kWh'}></i>`;
+          })}
+        </div>
+        <div class="band-axis" aria-hidden="true"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+        ${bands.length > 0 && html`<div class="list parts">
+          ${bands.map((b, i) => html`<div class="li">
+            <span class="grow">${fmtHour(b.from)} – ${b.to === 24 ? '24:00' : fmtHour(b.to)}${b.to <= b.from ? ' (next day)' : ''}</span>
+            <span class="watts">${draft.currency + b.rate} per kWh</span>
+            <button type="button" class="ghost" onClick=${() => removeBand(i)}>Remove</button></div>`)}
+        </div>`}
+        <div class="form-row">
+          <label class="field" style="flex:0 1 110px">From
+            <select value=${band.from} onChange=${e => setBand({ ...band, from: e.target.value })}>
+              ${Array.from({ length: 24 }, (_, h) => html`<option value=${String(h)}>${fmtHour(h)}</option>`)}</select></label>
+          <label class="field" style="flex:0 1 110px">Until
+            <select value=${band.to} onChange=${e => setBand({ ...band, to: e.target.value })}>
+              ${Array.from({ length: 24 }, (_, i) => i + 1).map(h => html`<option value=${String(h)}>${h === 24 ? '24:00' : fmtHour(h)}</option>`)}</select></label>
+          <label class="field">Price per kWh for those hours
+            <input type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 12" value=${band.rate} onInput=${e => setBand({ ...band, rate: e.target.value })} /></label>
+          <button type="button" onClick=${() => addBand()}>Add hours</button>
+        </div>`}
 
       <div class="section-title">Bill period</div>
       <div class="form-row">

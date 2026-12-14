@@ -3,32 +3,34 @@ import { html } from './vendor/preact-htm.js';
 import { PageTop, Card, Rows, Pill, SegBar, LineChart, BarChart, TipRow } from './ui.js';
 import {
   dateKey, fmtKWh, fmtDur, fmtW, fmtDay, fmtWhen, greeting, money, hasPrice, costOf, co2, fmtCo2,
-  currentPeriod, cycleOf, cycleLabel, budgetState, playStats, periodWord, WEEKDAYS, MONTHS_LONG, DAYS,
+  hourlyCosts, dayCost, sessCost, currentPeriod, cycleOf, cycleLabel, budgetState, playStats, periodWord, WEEKDAYS, MONTHS_LONG, DAYS,
 } from './lib.js';
 
 export const BUDGET_WORDS = { ok: 'On track', warn: 'Heading over', over: 'Over budget' };
 
 // The tooltip for one day's bar: kWh at the wall, the GPU and CPU part, time on, cost.
-export function dayTip(config, d, r) {
+// hourly (from hourlyCosts) prices the day hour by hour when it has hourly rows.
+export function dayTip(config, d, r, hourly = null) {
   return html`<div class="t-head">${DAYS[d.getDay()]} ${fmtDay(d)}</div>
     ${!r ? html`<div>Not logged</div>` : html`
       <${TipRow} color="var(--s-wall)" label="Whole PC" value=${fmtKWh(r[4]) + ' kWh'} />
       <${TipRow} label="GPU" value=${fmtKWh(r[3]) + ' kWh'} />
       <${TipRow} label="CPU" value=${fmtKWh(r[2]) + ' kWh'} />
       <${TipRow} label="On for" value=${fmtDur(r[1])} />
-      ${hasPrice(config) && html`<${TipRow} label="Cost" value=${'≈ ' + money(config, costOf(config, r[0], r[4]))} />`}`}`;
+      ${hasPrice(config) && html`<${TipRow} label="Cost" value=${'≈ ' + money(config, dayCost(config, r[0], r[4], hourly))} />`}`}`;
 }
 
 export function PeriodDays({ data }) {
   const cfg = data.config;
   const c = cycleOf(cfg, new Date());
   const days = new Map(data.days.map(r => [r[0], r]));
+  const hourly = hourlyCosts(cfg, data.hours || []);
   const items = [];
   for (let i = 0; i < c.days; i++) {
     const d = new Date(c.start.getFullYear(), c.start.getMonth(), c.start.getDate() + i);
     const r = days.get(dateKey(d));
     const every = c.days > 40 ? 10 : 5;
-    items.push({ v: r ? r[4] : 0, label: i % every === 0 ? (i === 0 || d.getDate() <= every ? fmtDay(d) : String(d.getDate())) : '', tip: dayTip(cfg, d, r) });
+    items.push({ v: r ? r[4] : 0, label: i % every === 0 ? (i === 0 || d.getDate() <= every ? fmtDay(d) : String(d.getDate())) : '', tip: dayTip(cfg, d, r, hourly) });
   }
   return html`<${BarChart} items=${items} empty="Nothing logged this period yet" />`;
 }
@@ -38,7 +40,7 @@ export function Overview({ data, games }) {
   const todayKey = dateKey(now);
   const tomorrow = dateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
   const today = data.days.find(r => r[0] === todayKey);
-  const per = currentPeriod(cfg, data.days, now);
+  const per = currentPeriod(cfg, data.days, now, data.hours || []);
   const priced = hasPrice(cfg);
   const state = budgetState(cfg.budget, per.t.cost, per.projCost);
   const playedToday = games ? playStats(cfg, games, todayKey, tomorrow) : null;
@@ -52,7 +54,7 @@ export function Overview({ data, games }) {
     ...(cfg.monitorWatts > 0 ? [{ name: 'Monitor', value: monW, color: 'var(--s-mon)' }] : []),
   ] : [];
   const nowNote = n ? ['CPU ' + Math.round(n.cpuUtil) + '% busy', !n.gpuOk && 'GPU reading unavailable', n.idle && 'idle for ' + fmtDur(n.idleSec / 3600)].filter(Boolean).join(' · ') : 'Waiting for the first reading…';
-  const perHour = n && priced ? money(cfg, n.wallW / 1000 * costOf(cfg, todayKey, 1)) : null;
+  const perHour = n && priced ? money(cfg, n.wallW / 1000 * costOf(cfg, todayKey, 1, now.getHours())) : null;
 
   const recent = games ? games.sessions.slice(-5).reverse() : [];
   const series = [
@@ -78,7 +80,7 @@ export function Overview({ data, games }) {
 
       <${Card} icon="clock" title="Today">
         <div class="figure"><span class="big">${today ? fmtKWh(today[4]) : '0'}<small>kWh</small></span>
-          ${today && priced && html`<span class="note">≈ ${money(cfg, costOf(cfg, todayKey, today[4]))}</span>`}</div>
+          ${today && priced && html`<span class="note">≈ ${money(cfg, dayCost(cfg, todayKey, today[4], hourlyCosts(cfg, data.hours || [])))}</span>`}</div>
         <div class="note">${today ? 'since midnight' : 'nothing logged yet today'}</div>
         <${Rows} rows=${[
           ['PC on', today ? fmtDur(today[1]) : '–'],
@@ -114,7 +116,7 @@ export function Overview({ data, games }) {
               return html`<div class="item">
                 <div class="when"><b>${s[1].slice(11, 16)}</b><span>${fmtWhen(s[1]).replace(/ \d\d:\d\d$/, '')}</span></div>
                 <div class="what"><b>${s[0]}</b><span>${fmtDur(s[3])} · ${fmtKWh(s[4])} kWh</span></div>
-                ${live ? html`<${Pill} kind="good">Playing<//>` : priced && html`<span class="pill plain">${money(cfg, costOf(cfg, s[1].slice(0, 10), s[4]))}</span>`}
+                ${live ? html`<${Pill} kind="good">Playing<//>` : priced && html`<span class="pill plain">${money(cfg, sessCost(cfg, s))}</span>`}
               </div>`;
             })}</div>`}
       <//>
