@@ -1,5 +1,5 @@
-// Tests for the dashboard's logic (web/lib.js): prices, bill periods, totals, budget, history and
-// games. lib.js has no DOM code, so it runs in Node as it is; no browser or logger needed:
+// Tests for the dashboard's logic (web/lib.js): prices, calibration, bill periods, totals, budget,
+// history and games. lib.js has no DOM code, so it runs in Node as it is; no browser or logger needed:
 //
 //   node tests/web.test.mjs
 
@@ -26,6 +26,31 @@ await test('price history: each day uses its own price', () => {
 await test('no price means no cost', () => {
   assert.equal(L.costOf(config({ prices: [] }), '2026-11-01', 1), null);
   assert.equal(L.costOf(config(), '2026-11-01', 2), 16);
+});
+
+// ---- wall meter calibration ----
+// Readings made from a known PC (CPU 25-120 W, rest 50 W of which 10 W are listed parts, 88%
+// efficient) should give its figures back.
+const truth = { eff: 0.88, idle: 25, max: 120, rest: 50 };
+const meterAt = (util, gpuW) => ({ wall: (truth.idle + (truth.max - truth.idle) * util / 100 + gpuW + truth.rest) / truth.eff, cpuUtil: util, gpuW });
+const calCfg = { psuEfficiency: 0.88, cpuIdleWatts: 25, parts: [{ watts: 6 }, { watts: 4 }] };
+await test('calibration recovers CPU full load and everything else', () => {
+  const r = L.calibrate(calCfg, meterAt(5, 12), meterAt(100, 15));
+  assert.equal(r.cpuMaxWatts, 120);
+  assert.equal(r.otherWatts, 40);
+  assert.equal(r.partsTooHigh, false);
+});
+await test('calibration needs the CPU busy for the second reading', () => {
+  assert.match(L.calibrate(calCfg, meterAt(5, 12), meterAt(20, 12)).error, /much busier/);
+});
+await test('calibration refuses readings that do not fit', () => {
+  assert.match(L.calibrate(calCfg, { wall: 200, cpuUtil: 5, gpuW: 10 }, { wall: 120, cpuUtil: 100, gpuW: 10 }).error, /fit together/);
+  assert.match(L.calibrate(calCfg, { wall: 0, cpuUtil: 5, gpuW: 10 }, meterAt(100, 15)).error, /both meter readings/);
+});
+await test('parts listed too high leave everything else at 0', () => {
+  const r = L.calibrate({ ...calCfg, parts: [{ watts: 80 }] }, meterAt(5, 12), meterAt(100, 15));
+  assert.equal(r.otherWatts, 0);
+  assert.equal(r.partsTooHigh, true);
 });
 
 // ---- bill periods ----

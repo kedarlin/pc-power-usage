@@ -70,6 +70,29 @@ export const hasPrice = config => config.prices.length > 0;
 export const money = (config, x) => fmtMoney(config.currency, x);
 export const co2 = (config, kwh) => config.co2KgPerKWh > 0 ? kwh * config.co2KgPerKWh : null;
 
+// ---------- wall meter calibration ----------
+// The estimate has two figures it can't measure: the CPU's power at full load, and the rest of
+// the system. Two readings from a plug-in wall meter, with only the PC plugged into it, fix both:
+// one with the PC idle and one with the CPU busy, each paired with the app's own reading (CPU
+// load and GPU watts) at the same moment. With
+//   wall x efficiency = cpu + gpu + rest,   cpu = idleW + (maxW - idleW) x load
+// the two readings are two equations in maxW and rest. readings: { wall, cpuUtil (0-100), gpuW }
+// Gives { cpuMaxWatts, otherWatts, partsTooHigh } or { error }.
+export function calibrate(cfg, idle, busy) {
+  const eff = cfg.psuEfficiency, cpuIdle = cfg.cpuIdleWatts;
+  const loadGain = (busy.cpuUtil - idle.cpuUtil) / 100;
+  if (!(idle.wall > 0) || !(busy.wall > 0)) return { error: 'Enter both meter readings.' };
+  if (loadGain < 0.3) return { error: 'The CPU needs to be much busier for the second reading. Run a test that loads every core, such as Cinebench, then record again.' };
+  const cpuMax = cpuIdle + ((busy.wall - idle.wall) * eff - (busy.gpuW - idle.gpuW)) / loadGain;
+  const rest = idle.wall * eff - cpuIdle - (cpuMax - cpuIdle) * idle.cpuUtil / 100 - idle.gpuW;
+  if (!isFinite(cpuMax) || cpuMax < cpuIdle || cpuMax > 1000 || !(rest >= 0)) {
+    return { error: 'These readings don’t fit together. Check that only the PC is plugged into the meter and that each number was read while its step was running.' };
+  }
+  const partsW = (cfg.parts || []).reduce((a, p) => a + p.watts, 0);
+  const round1 = x => Math.round(x * 10) / 10;
+  return { cpuMaxWatts: round1(cpuMax), otherWatts: round1(Math.max(0, rest - partsW)), partsTooHigh: rest - partsW < 0 };
+}
+
 // ---------- bill periods ----------
 // A period starts on the day of billCycleStart (any past bill's start date) and lasts
 // billCycleMonths months; empty = calendar months. A start day a month doesn't have (the 31st)
