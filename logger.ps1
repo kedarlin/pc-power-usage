@@ -10,7 +10,7 @@
 
   Started by the desktop app or by the browser-only install.ps1 launcher.
   Settings live in config.json; edits are picked up within ~30 seconds (except Port,
-  which needs a restart). Most settings can also be changed from the dashboard.
+  which needs a restart). All settings but Port can also be changed from the dashboard.
 #>
 
 $ErrorActionPreference = 'Stop'
@@ -102,8 +102,8 @@ $DefaultConfig = [ordered]@{
     Theme           = 'auto'  # dashboard colours: auto (follows Windows), sand, sage or midnight
 }
 $Themes = @('auto', 'sand', 'sage', 'midnight')
-# Prices is a price list (see core.ps1); GamesFolders, GameLaunchers and GamesIgnored are lists
-# (see games.ps1). They're kept separately because they're not single values.
+# Prices and Parts are lists (see core.ps1), and so are GamesFolders, GameLaunchers and
+# GamesIgnored (see games.ps1). They're kept separately because they're not single values.
 $NumericKeys = @('Port', 'SampleSeconds', 'CpuIdleWatts', 'CpuMaxWatts', 'OtherWatts', 'PsuEfficiency',
                  'MonitorWatts', 'IdleMinutes', 'BillCycleMonths', 'Budget', 'Co2KgPerKWh')
 $MaxCurrencyLength = 10
@@ -112,6 +112,7 @@ function Read-Config {
     $cfg = @{}
     foreach ($k in $DefaultConfig.Keys) { $cfg[$k] = $DefaultConfig[$k] }
     $cfg.Prices = @()
+    $cfg.Parts = @()
     $cfg.GamesFolders = @()
     $cfg.GameLaunchers = @($GameLaunchers.Keys)   # every launcher, unless config.json says otherwise
     $cfg.GamesIgnored = @()
@@ -153,6 +154,9 @@ function Read-Config {
             $cfg.Prices = @(@{ From = ''; Rate = $old })
         }
     }
+    if ($json -and $null -ne $json.Parts) {
+        try { $cfg.Parts = @(ConvertTo-PartList $json.Parts) } catch { Write-Log "config.json: Parts ignored, $_" }
+    }
     # Kept as written (e.g. '%USERPROFILE%\Saved Games'); games.ps1 expands it when scanning.
     if ($json -and $null -ne $json.GamesFolders) {
         $cfg.GamesFolders = @(@($json.GamesFolders) | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { $_.Trim() })
@@ -190,11 +194,14 @@ function Write-FileSafely([string]$Path, [string]$Text) {
 function Write-Config($Cfg) {
     $prices = @($Cfg.Prices | ForEach-Object { '    { "From": "' + $_.From + '", "Rate": ' + (JsonNum $_.Rate) + ' }' })
     $pricesJson = if ($prices.Count) { "[`r`n" + ($prices -join ",`r`n") + "`r`n  ]" } else { '[]' }
+    $parts = @($Cfg.Parts | ForEach-Object { '    { "Name": ' + (ConvertTo-JsonString $_.Name) + ', "Watts": ' + (JsonNum $_.Watts) + ' }' })
+    $partsJson = if ($parts.Count) { "[`r`n" + ($parts -join ",`r`n") + "`r`n  ]" } else { '[]' }
     $lines = @('{', ('  "Port": ' + $Cfg.Port + ','))
     foreach ($k in @('SampleSeconds', 'CpuIdleWatts', 'CpuMaxWatts', 'OtherWatts', 'PsuEfficiency', 'MonitorWatts', 'IdleMinutes')) {
         $lines += '  "' + $k + '": ' + (JsonNum $Cfg[$k]) + ','
     }
     $lines += @(
+        '  "Parts": ' + $partsJson + ','
         '  "Currency": ' + (ConvertTo-JsonString $Cfg.Currency) + ','
         '  "Prices": ' + $pricesJson + ','
         '  "BillCycleStart": "' + $Cfg.BillCycleStart + '",'
@@ -458,7 +465,8 @@ function Add-Sample {
     # you're away, so it's only counted while you're at the PC.
     $monW  = if ($idle) { 0.0 } else { $cfg.MonitorWatts }
     # Components draw DC from the PSU; the wall sees that plus the PSU's conversion loss.
-    $wallW = ($cpuW + $gpuW + $cfg.OtherWatts) / $cfg.PsuEfficiency + $monW
+    $restW = $cfg.OtherWatts + (Get-PartsWatts $cfg.Parts)
+    $wallW = ($cpuW + $gpuW + $restW) / $cfg.PsuEfficiency + $monW
     $wallWh = $wallW * $dt / 3600
 
     $now = Get-Date
@@ -500,17 +508,23 @@ function ConvertTo-JsonArray($List, [int]$Decimals) {
 
 function JsonBool($Value) { if ($Value) { 'true' } else { 'false' } }
 
+# The latest reading, or null before the first one. Also served alone at /api/now, which the
+# desktop app's tray menu reads: much smaller than /api/live.
+function Get-NowJson {
+    if (-not $Live) { return 'null' }
+    '{"t":' + (Num $Live.T 0) + ',"cpuW":' + (Num $Live.CpuW 1) + ',"gpuW":' + (Num $Live.GpuW 1) +
+        ',"monW":' + (Num $Live.MonW 1) + ',"wallW":' + (Num $Live.WallW 1) + ',"cpuUtil":' + (Num $Live.CpuUtil 1) +
+        ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) +
+        ',"playing":[' + (@($Live.Playing | ForEach-Object { ConvertTo-JsonString $_ }) -join ',') + ']}'
+}
+
 function Get-LiveJson {
-    $now = 'null'
-    if ($Live) {
-        $now = '{"t":' + (Num $Live.T 0) + ',"cpuW":' + (Num $Live.CpuW 1) + ',"gpuW":' + (Num $Live.GpuW 1) +
-               ',"monW":' + (Num $Live.MonW 1) + ',"wallW":' + (Num $Live.WallW 1) + ',"cpuUtil":' + (Num $Live.CpuUtil 1) +
-               ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) +
-               ',"playing":[' + (@($Live.Playing | ForEach-Object { ConvertTo-JsonString $_ }) -join ',') + ']}'
-    }
-    $config = '{"sampleSeconds":' + (Num $cfg.SampleSeconds 0) + ',"cpuIdleWatts":' + (Num $cfg.CpuIdleWatts 1) +
-              ',"cpuMaxWatts":' + (Num $cfg.CpuMaxWatts 1) + ',"otherWatts":' + (Num $cfg.OtherWatts 1) +
-              ',"psuEfficiency":' + (Num $cfg.PsuEfficiency 3) + ',"monitorWatts":' + (JsonNum $cfg.MonitorWatts) +
+    $now = Get-NowJson
+    $parts = @($cfg.Parts | ForEach-Object { '{"name":' + (ConvertTo-JsonString $_.Name) + ',"watts":' + (JsonNum $_.Watts) + '}' })
+    $config = '{"sampleSeconds":' + (JsonNum $cfg.SampleSeconds) + ',"cpuIdleWatts":' + (JsonNum $cfg.CpuIdleWatts) +
+              ',"cpuMaxWatts":' + (JsonNum $cfg.CpuMaxWatts) + ',"otherWatts":' + (JsonNum $cfg.OtherWatts) +
+              ',"parts":[' + ($parts -join ',') + ']' +
+              ',"psuEfficiency":' + (JsonNum $cfg.PsuEfficiency) + ',"monitorWatts":' + (JsonNum $cfg.MonitorWatts) +
               ',"idleMinutes":' + (JsonNum $cfg.IdleMinutes) + ',"idleTimerOk":' + (JsonBool $IdleTimerOk) +
               ',"currency":' + (ConvertTo-JsonString $cfg.Currency) +
               ',"prices":[' + (@($cfg.Prices | ForEach-Object { '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + '}' }) -join ',') + ']' +
@@ -605,6 +619,19 @@ function Save-Settings($Context) {
         if ($sent -contains 'monitorWatts') { $new.MonitorWatts = Get-NumberSetting $in.monitorWatts 0 1000 'Monitor watts' }
         if ($sent -contains 'idleMinutes')  { $new.IdleMinutes  = Get-NumberSetting $in.idleMinutes 1 1440 'Idle after (minutes)' }
         if ($sent -contains 'co2KgPerKWh')  { $new.Co2KgPerKWh  = Get-NumberSetting $in.co2KgPerKWh 0 5 'CO2 per kWh' }
+        if ($sent -contains 'sampleSeconds') { $new.SampleSeconds = Get-NumberSetting $in.sampleSeconds 1 60 'Reading every (seconds)' }
+        if ($sent -contains 'cpuIdleWatts') { $new.CpuIdleWatts = Get-NumberSetting $in.cpuIdleWatts 0 500 'CPU power at idle' }
+        if ($sent -contains 'cpuMaxWatts')  { $new.CpuMaxWatts  = Get-NumberSetting $in.cpuMaxWatts 1 1000 'CPU power at full load' }
+        if (($sent -contains 'cpuIdleWatts' -or $sent -contains 'cpuMaxWatts') -and $new.CpuMaxWatts -lt $new.CpuIdleWatts) { throw 'CPU power at full load can''t be lower than at idle' }
+        if ($sent -contains 'otherWatts')   { $new.OtherWatts   = Get-NumberSetting $in.otherWatts 0 1000 'Everything else' }
+        if ($sent -contains 'parts')        { $new.Parts        = @(ConvertTo-PartList $in.parts) }
+        if ($sent -contains 'psuEfficiency') {
+            # Read-Config falls back to 0.88 at 0.5 or below, so 0.51 is the lowest that sticks.
+            $eff = 0.0
+            if (-not [double]::TryParse([string]$in.psuEfficiency, [Globalization.NumberStyles]::Float, $Inv, [ref]$eff) -or
+                $eff -lt 0.51 -or $eff -gt 1) { throw 'Power supply efficiency must be from 51% to 100%' }
+            $new.PsuEfficiency = $eff
+        }
         if ($sent -contains 'theme') {
             if ($Themes -notcontains [string]$in.theme) { throw "theme must be one of: $($Themes -join ', ')" }
             $new.Theme = [string]$in.theme
@@ -671,6 +698,7 @@ function Invoke-Request($Context) {
         $path = $Context.Request.Url.AbsolutePath
         switch ($path) {
             '/api/live'     { Send-Response $Context (Get-LiveJson) 'application/json; charset=utf-8' }
+            '/api/now'      { Send-Response $Context (Get-NowJson) 'application/json; charset=utf-8' }
             '/api/games'    {
                 $playing = if ($Live) { $Live.Playing } else { @() }
                 Send-Response $Context (Format-GamesJson $cfg $GameCatalog $GameSessions $playing) 'application/json; charset=utf-8'

@@ -7,6 +7,7 @@
   "PsuEfficiency": 0.88,
   "MonitorWatts": 0,
   "IdleMinutes": 10,
+  "Parts": [],
   "Currency": "",
   "Prices": [],
   "BillCycleStart": "",

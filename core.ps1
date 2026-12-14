@@ -58,6 +58,42 @@ function Copy-LegacyData([string]$From, [string]$To) {
     $copied
 }
 
+# ---- PC parts -----------------------------------------------------------------------------
+# Parts and accessories the PC powers (RAM, drives, fans, keyboard...), each with its own watts:
+# @(@{ Name = 'RAM'; Watts = 6 }, ...). They're counted on top of OtherWatts ("everything else"),
+# all the time the PC is on, like OtherWatts.
+
+$MaxPartNameLength = 40
+$MaxParts = 50
+
+# Validates a parts list (from config.json or the dashboard). Throws a readable message on the
+# first bad entry. Names are matched without case, so 'RAM' and 'ram' can't both be listed.
+function ConvertTo-PartList($Items) {
+    $list = @()
+    $seen = @{}
+    foreach ($item in @($Items)) {
+        if ($null -eq $item) { continue }
+        $name = ([string]$item.Name).Trim()
+        if ($name -eq '') { throw 'every part needs a name' }
+        if ($name.Length -gt $MaxPartNameLength) { throw "part name '$name' is longer than $MaxPartNameLength characters" }
+        if ($name -match '[\x00-\x1f]') { throw "part name '$name' has characters that can't be saved" }
+        $watts = 0.0
+        if (-not [double]::TryParse([string]$item.Watts, [Globalization.NumberStyles]::Float, $Inv, [ref]$watts) -or
+            $watts -lt 0 -or $watts -gt 1000) { throw "watts for '$name' must be a number from 0 to 1000" }
+        if ($seen.ContainsKey($name)) { throw "'$name' is listed twice" }
+        $seen[$name] = $true
+        $list += @{ Name = $name; Watts = $watts }
+    }
+    if ($list.Count -gt $MaxParts) { throw "too many parts ($MaxParts at most)" }
+    $list
+}
+
+function Get-PartsWatts($Parts) {
+    $total = 0.0
+    foreach ($p in @($Parts)) { if ($null -ne $p) { $total += $p.Watts } }
+    $total
+}
+
 # ---- prices -------------------------------------------------------------------------------
 # A price list is @(@{ From = 'yyyy-MM-dd' or ''; Rate = price per kWh }, ...), sorted by From.
 # Each price applies from its date onwards; the first one also covers every earlier day.

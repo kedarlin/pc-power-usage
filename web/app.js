@@ -17,8 +17,9 @@ const PAGES = [
   { id: 'settings', name: 'Settings', icon: 'sliders', Page: Settings },
 ];
 // The URL remembers the page (#games), so it can be bookmarked. #live is the old name of Overview.
+// Settings has a tab after a slash (#settings/bill); settings.js reads that part.
 const pageFromHash = () => {
-  const h = location.hash.slice(1);
+  const h = location.hash.slice(1).split('/')[0];
   return PAGES.some(p => p.id === h) ? h : 'overview';
 };
 

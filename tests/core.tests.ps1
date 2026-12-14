@@ -1,4 +1,4 @@
-# Tests for core.ps1 (prices, bill periods, CSV files, budget alerts).
+# Tests for core.ps1 (PC parts, prices, bill periods, CSV files, budget alerts).
 # No modules needed; runs on Windows PowerShell 5.1:
 #
 #   powershell -ExecutionPolicy Bypass -File .\tests\core.tests.ps1
@@ -57,6 +57,22 @@ Check 'first price covers earlier days' (Get-RateFor $prices '2020-01-01') 8
 Check 'price on its start day' (Get-RateFor $prices '2027-04-01') 9
 Check 'price after its start day' (Get-RateFor $prices '2030-01-01') 9
 Check 'old price the day before a change' (Get-RateFor $prices '2027-03-31') 8
+
+# ---- PC parts -------------------------------------------------------------------------------
+
+# From the dashboard (lower-case keys, as JSON objects) and from config.json (as written).
+$fromPage = '[{"name":" RAM ","watts":"6"},{"name":"Mouse","watts":0.5}]' | ConvertFrom-Json
+$parts = @(ConvertTo-PartList $fromPage)
+Check 'parts keep their order, names trimmed' (($parts | ForEach-Object { "$($_.Name)=$($_.Watts)" }) -join ' ') 'RAM=6 Mouse=0.5'
+Check 'parts add up' (Get-PartsWatts $parts) 6.5
+Check 'no parts add up to nothing' (Get-PartsWatts @()) 0
+Check 'empty input gives no parts' @(ConvertTo-PartList @()).Count 0
+Check-Throws 'a part needs a name' { ConvertTo-PartList @(@{ Name = '  '; Watts = 1 }) } '*needs a name*'
+Check-Throws 'the same name twice is refused, whatever the case' { ConvertTo-PartList @(@{ Name = 'RAM'; Watts = 1 }, @{ Name = 'ram'; Watts = 2 }) } '*listed twice*'
+Check-Throws 'watts must be a number' { ConvertTo-PartList @(@{ Name = 'Fans'; Watts = 'lots' }) } '*0 to 1000*'
+Check-Throws 'watts can''t be negative' { ConvertTo-PartList @(@{ Name = 'Fans'; Watts = -2 }) } '*0 to 1000*'
+Check-Throws 'a very long name is refused' { ConvertTo-PartList @(@{ Name = ('x' * 41); Watts = 1 }) } '*longer than*'
+Check-Throws 'control characters are refused' { ConvertTo-PartList @(@{ Name = "a`tb"; Watts = 1 }) } '*can''t be saved*'
 
 # ---- bill periods ---------------------------------------------------------------------------
 

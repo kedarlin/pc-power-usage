@@ -107,7 +107,7 @@ export function Overview({ data, games }) {
       <//>
       <${Card} icon="game" title="Recent games" action=${html`<a class="link-btn" href="#games">View all</a>`}>
         ${!games ? html`<div class="empty">Loading…</div>`
-          : !recent.length ? html`<div class="empty">No games played yet.<br /><a class="link-btn" href="#settings">Set up game tracking</a></div>`
+          : !recent.length ? html`<div class="empty">No games played yet.<br /><a class="link-btn" href="#settings/games">Set up game tracking</a></div>`
           : html`<div class="agenda">${recent.map(s => {
               const live = playing.includes(s[0]) && s === games.sessions.filter(x => x[0] === s[0]).pop();
               return html`<div class="item">
