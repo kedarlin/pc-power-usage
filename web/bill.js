@@ -4,6 +4,7 @@ import { html } from './vendor/preact-htm.js';
 import { PageTop, Card, Rows, Pill, BarChart, TipRow } from './ui.js';
 import {
   dateKey, pad, fmtKWh, fmtDur, money, hasPrice, costOf, rateFor, co2, fmtCo2, currentPeriod, cycleTotals,
+  hourlyCosts, dayCost, hasBands, priceOn, fmtHour, nextChange,
   cycleAt, cycleIndex, cycleLabel, budgetState, playStats, periodWord, isCalendar,
 } from './lib.js';
 import { BUDGET_WORDS, PeriodDays } from './overview.js';
@@ -35,7 +36,7 @@ function BudgetCard({ cfg, cost, projCost }) {
 
 export function Bill({ data, games }) {
   const cfg = data.config, n = data.now, now = new Date();
-  const per = currentPeriod(cfg, data.days, now);
+  const per = currentPeriod(cfg, data.days, now, data.hours || []);
   const { c, t } = per;
   const priced = hasPrice(cfg);
   const startKey = dateKey(c.start), endKey = dateKey(c.end), todayKey = dateKey(now);
@@ -43,10 +44,12 @@ export function Bill({ data, games }) {
 
   // Where this period's energy went. CPU and GPU are measured inside the PC; the rest of the
   // system and the power supply's loss is what's left of the wall figure.
+  // Each day's parts are priced at that day's average price (time bands make it vary by hour).
   const split = { gpu: 0, cpu: 0, rest: 0, mon: 0, idle: 0, gpuC: 0, cpuC: 0, restC: 0, monC: 0, idleC: 0 };
+  const hourly = hourlyCosts(cfg, data.hours || []);
   for (const [date, , cpu, gpu, wall, , idleKWh = 0, mon = 0] of data.days) {
     if (date < startKey || date >= endKey) continue;
-    const r = rateFor(cfg.prices, date) || 0;
+    const r = wall > 0 ? (dayCost(cfg, date, wall, hourly) || 0) / wall : 0;
     const rest = Math.max(0, wall - cpu - gpu - mon);
     split.gpu += gpu; split.cpu += cpu; split.rest += rest; split.mon += mon; split.idle += idleKWh;
     split.gpuC += gpu * r; split.cpuC += cpu * r; split.restC += rest * r; split.monC += mon * r; split.idleC += idleKWh * r;
@@ -67,7 +70,7 @@ export function Bill({ data, games }) {
   for (const [date, hour, wall] of data.hours || []) {
     if (date < startKey || date >= endKey) continue;
     hourKWh[hour] += wall;
-    hourCost[hour] += costOf(cfg, date, wall) || 0;
+    hourCost[hour] += costOf(cfg, date, wall, hour) || 0;
   }
   const hourTotal = hourKWh.reduce((a, b) => a + b, 0);
   const hourItems = hourKWh.map((v, h) => ({
@@ -78,15 +81,17 @@ export function Bill({ data, games }) {
       ${priced && html`<${TipRow} label="Cost" value=${'≈ ' + money(cfg, hourCost[h])} />`}`,
   }));
 
-  const cycles = [...cycleTotals(cfg, data.days).entries()].sort((a, b) => b[0] - a[0]);
+  const cycles = [...cycleTotals(cfg, data.days, data.hours || []).entries()].sort((a, b) => b[0] - a[0]);
   const currentK = cycleIndex(cfg, now);
   const showCo2 = cfg.co2KgPerKWh > 0;
-  const rate = rateFor(cfg.prices, todayKey);
+  const rate = rateFor(cfg.prices, todayKey, now.getHours());
+  const banded = hasBands(priceOn(cfg.prices, todayKey));
+  const change = banded ? nextChange(cfg.prices, todayKey, now.getHours()) : null;
   const kg = co2(cfg, t.wall);
 
   return html`
     <${PageTop} title="Bill & budget" sub=${cycleLabel(cfg, c) + ' · day ' + per.dayNo + ' of ' + c.days}>
-      <a class="chip" href="#settings/bill">${priced ? money(cfg, rate) + ' per kWh' : 'Set your price'}</a>
+      <a class="chip" href="#settings/bill">${priced ? money(cfg, rate) + ' per kWh' + (banded && change !== null ? ' until ' + fmtHour(change) : '') : 'Set your price'}</a>
     <//>
 
     <div class="grid g21">

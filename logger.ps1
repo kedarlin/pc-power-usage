@@ -151,7 +151,7 @@ function Read-Config {
         # Older config files had one price for everything.
         $old = 0.0
         if ([double]::TryParse([string]$json.PricePerKWh, [Globalization.NumberStyles]::Float, $Inv, [ref]$old) -and $old -gt 0) {
-            $cfg.Prices = @(@{ From = ''; Rate = $old })
+            $cfg.Prices = @(@{ From = ''; Rate = $old; Bands = @() })
         }
     }
     if ($json -and $null -ne $json.Parts) {
@@ -192,7 +192,10 @@ function Write-FileSafely([string]$Path, [string]$Text) {
 
 # Writes config.json by hand (rather than ConvertTo-Json) so it stays tidy for people who edit it.
 function Write-Config($Cfg) {
-    $prices = @($Cfg.Prices | ForEach-Object { '    { "From": "' + $_.From + '", "Rate": ' + (JsonNum $_.Rate) + ' }' })
+    $prices = @($Cfg.Prices | ForEach-Object {
+        $bands = @(@($_.Bands) | Where-Object { $null -ne $_ } | ForEach-Object { '{ "From": ' + $_.From + ', "To": ' + $_.To + ', "Rate": ' + (JsonNum $_.Rate) + ' }' })
+        '    { "From": "' + $_.From + '", "Rate": ' + (JsonNum $_.Rate) + $(if ($bands.Count) { ', "Bands": [' + ($bands -join ', ') + ']' }) + ' }'
+    })
     $pricesJson = if ($prices.Count) { "[`r`n" + ($prices -join ",`r`n") + "`r`n  ]" } else { '[]' }
     $parts = @($Cfg.Parts | ForEach-Object { '    { "Name": ' + (ConvertTo-JsonString $_.Name) + ', "Watts": ' + (JsonNum $_.Watts) + ' }' })
     $partsJson = if ($parts.Count) { "[`r`n" + ($parts -join ",`r`n") + "`r`n  ]" } else { '[]' }
@@ -424,7 +427,7 @@ if (Test-Path $AlertsPath) { foreach ($line in [IO.File]::ReadAllLines($AlertsPa
 function Invoke-BudgetCheck {
     if ($cfg.Budget -le 0) { return }
     try {
-        $status = Get-PeriodStatus $Days $cfg (Get-Date)
+        $status = Get-PeriodStatus $Days $cfg (Get-Date) $Hours
         foreach ($alert in @(Get-BudgetAlerts $status $cfg.Budget $cfg.Currency)) {
             if (-not $SentAlerts.Add($alert.Key)) { continue }
             Add-Content -Path $AlertsPath -Value $alert.Key
@@ -527,7 +530,9 @@ function Get-LiveJson {
               ',"psuEfficiency":' + (JsonNum $cfg.PsuEfficiency) + ',"monitorWatts":' + (JsonNum $cfg.MonitorWatts) +
               ',"idleMinutes":' + (JsonNum $cfg.IdleMinutes) + ',"idleTimerOk":' + (JsonBool $IdleTimerOk) +
               ',"currency":' + (ConvertTo-JsonString $cfg.Currency) +
-              ',"prices":[' + (@($cfg.Prices | ForEach-Object { '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + '}' }) -join ',') + ']' +
+              ',"prices":[' + (@($cfg.Prices | ForEach-Object {
+                  $bands = @(@($_.Bands) | Where-Object { $null -ne $_ } | ForEach-Object { '{"from":' + $_.From + ',"to":' + $_.To + ',"rate":' + (JsonNum $_.Rate) + '}' })
+                  '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + ',"bands":[' + ($bands -join ',') + ']}' }) -join ',') + ']' +
               ',"billCycleStart":"' + $cfg.BillCycleStart + '","billCycleMonths":' + $cfg.BillCycleMonths +
               ',"budget":' + (JsonNum $cfg.Budget) + ',"co2KgPerKWh":' + (JsonNum $cfg.Co2KgPerKWh) + ',"theme":"' + $cfg.Theme + '"}'
     $history = '{"t":' + (ConvertTo-JsonArray $histT 0) + ',"cpu":' + (ConvertTo-JsonArray $histCpu 1) +
