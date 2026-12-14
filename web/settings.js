@@ -1,8 +1,26 @@
-// Settings: colours, the electricity bill, and game tracking. Switches save the moment they're
-// clicked; the bill form saves with its button. Every open tab updates straight away.
+// Settings, in tabs: colours, the electricity bill, game tracking, the PC's hardware, and (in the
+// desktop app only) the app itself. Switches save the moment they're clicked; forms save with
+// their button. Every open dashboard tab updates straight away.
 import { html, useState, useEffect } from './vendor/preact-htm.js';
 import { PageTop, Card, saveSettings } from './ui.js';
-import { dateKey, parseKey, fmtDay, SOURCE_NAMES, plural } from './lib.js';
+import { dateKey, parseKey, fmtDay, fmtW, SOURCE_NAMES, plural } from './lib.js';
+
+// The desktop app shows the dashboard in WebView2, which gives the page this message channel to
+// the app. In a normal browser it's missing, and so is the App tab.
+const desktop = window.chrome && window.chrome.webview;
+
+const TABS = [
+  { id: 'look', name: 'Look' },
+  { id: 'bill', name: 'Electricity bill' },
+  { id: 'games', name: 'Games' },
+  { id: 'pc', name: 'Your PC' },
+  { id: 'app', name: 'App', desktopOnly: true },
+].filter(t => !t.desktopOnly || desktop);
+// The tab is in the URL after the page (#settings/bill), so other pages can link straight to it.
+const tabFromHash = () => {
+  const t = location.hash.split('/')[1];
+  return TABS.some(x => x.id === t) ? t : TABS[0].id;
+};
 
 const THEMES = [
   { id: 'auto', name: 'Automatic', note: 'Sand by day, Midnight when Windows is dark', colors: ['#f3eee5', '#1b1d24', '#00897b', '#5b9cf0'] },
@@ -52,8 +70,7 @@ function Appearance({ config, refresh }) {
 // The bill form keeps its own draft; it follows changes made elsewhere until you start editing.
 const draftOf = c => ({
   currency: c.currency, prices: c.prices.map(p => ({ ...p })), billCycleMonths: String(c.billCycleMonths), billCycleStart: c.billCycleStart,
-  budget: c.budget > 0 ? String(c.budget) : '', idleMinutes: String(c.idleMinutes), monitorWatts: c.monitorWatts > 0 ? String(c.monitorWatts) : '',
-  co2KgPerKWh: c.co2KgPerKWh > 0 ? String(c.co2KgPerKWh) : '',
+  budget: c.budget > 0 ? String(c.budget) : '', co2KgPerKWh: c.co2KgPerKWh > 0 ? String(c.co2KgPerKWh) : '',
 });
 
 function BillSettings({ config, refresh }) {
@@ -84,14 +101,13 @@ function BillSettings({ config, refresh }) {
     if (newRate.trim() !== '') { prices = addPrice(); if (!prices) return; }
     const ok = await save({
       currency: draft.currency, prices, billCycleMonths: Number(draft.billCycleMonths), billCycleStart: draft.billCycleStart,
-      // Empty boxes mean "off"; idle time falls back to 10 minutes.
-      budget: Number(draft.budget) || 0, idleMinutes: Number(draft.idleMinutes) || 10,
-      monitorWatts: Number(draft.monitorWatts) || 0, co2KgPerKWh: Number(draft.co2KgPerKWh) || 0,
+      // Empty boxes mean "off".
+      budget: Number(draft.budget) || 0, co2KgPerKWh: Number(draft.co2KgPerKWh) || 0,
     });
     if (ok) setDirty(false);
   };
 
-  return html`<${Card} icon="receipt" title="Electricity bill" sub="Price, bill period, budget and what counts" class="mb">
+  return html`<${Card} icon="receipt" title="Electricity bill" sub="Price, bill period, budget and CO₂" class="mb">
     <form onSubmit=${submit} novalidate>
       <div class="section-title">Price per unit (kWh)</div>
       <p class="help">The price per kWh on your bill. With slabs, use the rate of the highest slab your home reaches:
@@ -124,20 +140,15 @@ function BillSettings({ config, refresh }) {
       </div>
       <p class="help">The start date of any bill, such as the last meter reading. Empty = calendar months.</p>
 
-      <div class="section-title">Budget, idle time, monitor and CO₂</div>
+      <div class="section-title">Budget and CO₂</div>
       <div class="form-row">
         <label class="field">Budget per bill period
           <input type="number" min="0" step="any" placeholder="0 = off" value=${draft.budget} onInput=${e => set('budget', e.target.value)} /></label>
-        <label class="field">Idle after (minutes)
-          <input type="number" min="1" max="1440" step="1" value=${draft.idleMinutes} onInput=${e => set('idleMinutes', e.target.value)} /></label>
-        <label class="field">Monitor power (W)
-          <input type="number" min="0" max="1000" step="any" placeholder="0 = leave out" value=${draft.monitorWatts} onInput=${e => set('monitorWatts', e.target.value)} /></label>
         <label class="field">kg CO₂ per kWh
           <input type="number" min="0" max="5" step="any" placeholder="0 = hide" value=${draft.co2KgPerKWh} onInput=${e => set('co2KgPerKWh', e.target.value)} /></label>
       </div>
       <p class="help">A Windows notification comes when the projected bill goes over the budget, and again if the bill
-        reaches it. The PC counts as idle after that long without keyboard or mouse input. The monitor is counted only
-        while you're at the PC (often 15–40 W). India's grid emits about 0.7 kg CO₂ per kWh.</p>
+        reaches it. India's grid emits about 0.7 kg CO₂ per kWh.</p>
 
       <p class="error" role="alert">${err || st.error}</p>
       <div class="actions">
@@ -206,20 +217,244 @@ function GameSettings({ games, refresh }) {
   <//>`;
 }
 
+// ---------- Your PC ----------
+// Common parts, each with a typical power to guide the number. A part left empty isn't counted.
+const PARTS = [
+  { name: 'RAM', hint: 'About 3 W per stick, 5 W for DDR5' },
+  { name: 'Storage drives', hint: 'SSD 2–5 W, hard drive 6–9 W each' },
+  { name: 'Fans and cooling', hint: '1–3 W per fan, 5–10 W for a liquid cooler pump' },
+  { name: 'RGB lighting', hint: 'Light strips and RGB fans, often 5–20 W' },
+  { name: 'Keyboard', hint: '1–2 W, up to 5 W with RGB' },
+  { name: 'Mouse', hint: 'About 0.5–2 W' },
+  { name: 'USB devices', hint: 'Headset, webcam, hub: 1–5 W each' },
+];
+const isPreset = name => PARTS.some(p => p.name.toLowerCase() === name.toLowerCase());
+
+// The common parts first (with their saved watts, if any), then the user's own.
+const partRows = parts => [
+  ...PARTS.map(p => {
+    const saved = parts.find(x => x.name.toLowerCase() === p.name.toLowerCase());
+    return { name: p.name, hint: p.hint, preset: true, watts: saved ? String(saved.watts) : '' };
+  }),
+  ...parts.filter(x => !isPreset(x.name)).map(x => ({ name: x.name, preset: false, watts: String(x.watts) })),
+];
+
+const pcDraftOf = c => ({
+  cpuIdleWatts: String(c.cpuIdleWatts), cpuMaxWatts: String(c.cpuMaxWatts), otherWatts: String(c.otherWatts),
+  psuPercent: String(Math.round(c.psuEfficiency * 1000) / 10), monitorWatts: c.monitorWatts > 0 ? String(c.monitorWatts) : '',
+  idleMinutes: String(c.idleMinutes), sampleSeconds: String(c.sampleSeconds), parts: partRows(c.parts || []),
+});
+
+// A number from a form box, or a readable error. An empty box gives `empty`, if there is one.
+function readNumber(text, label, min, max, empty) {
+  const t = String(text).trim();
+  if (t === '' && empty !== undefined) return empty;
+  const n = Number(t);
+  if (t === '' || !isFinite(n) || n < min || n > max) throw new Error(`${label} must be a number from ${min} to ${max}.`);
+  return n;
+}
+
+// The form's values as settings to save. Throws a readable error for the first bad box.
+function pcSettingsFrom(d) {
+  const parts = [];
+  for (const r of d.parts) {
+    const name = r.name.trim();
+    const empty = r.watts.trim() === '';
+    if (!r.preset && !name && empty) continue;   // a row added but never filled in
+    if (!name) throw new Error('Give each part you added a name.');
+    if (empty) {
+      if (r.preset) continue;
+      throw new Error(`Enter the watts for ${name}, or remove it.`);
+    }
+    if (parts.some(p => p.name.toLowerCase() === name.toLowerCase())) throw new Error(`${name} is listed twice.`);
+    parts.push({ name, watts: readNumber(r.watts, name, 0, 1000) });
+  }
+  const s = {
+    cpuIdleWatts: readNumber(d.cpuIdleWatts, 'CPU power at idle', 0, 500),
+    cpuMaxWatts: readNumber(d.cpuMaxWatts, 'CPU power at full load', 1, 1000),
+    otherWatts: readNumber(d.otherWatts, 'Everything else', 0, 1000),
+    parts,
+    psuEfficiency: readNumber(d.psuPercent, 'Power supply efficiency (%)', 51, 100) / 100,
+    monitorWatts: readNumber(d.monitorWatts, 'Monitor power', 0, 1000, 0),
+    idleMinutes: readNumber(d.idleMinutes, 'Idle after (minutes)', 1, 1440),
+    sampleSeconds: readNumber(d.sampleSeconds, 'Reading every (seconds)', 1, 60),
+  };
+  if (s.cpuMaxWatts < s.cpuIdleWatts) throw new Error('CPU power at full load can’t be lower than at idle.');
+  return s;
+}
+
+// What the form adds up to at the wall, without the graphics card and monitor (null while a box
+// is being typed in and doesn't hold a number yet).
+function pcTotals(d) {
+  const n = t => (String(t).trim() === '' ? 0 : Number(t));
+  const rest = n(d.otherWatts) + d.parts.reduce((a, p) => a + n(p.watts), 0);
+  const eff = n(d.psuPercent) / 100;
+  const idle = (n(d.cpuIdleWatts) + rest) / eff, full = (n(d.cpuMaxWatts) + rest) / eff;
+  return isFinite(idle) && isFinite(full) && eff > 0.5 ? { rest, idle, full } : null;
+}
+
+const WattsBox = ({ value, label, placeholder, onInput }) => html`
+  <label class="watts"><input type="number" min="0" max="1000" step="any" inputmode="decimal" aria-label=${label}
+    placeholder=${placeholder} value=${value} onInput=${e => onInput(e.target.value)} /> W</label>`;
+
+function PcSettings({ data, refresh }) {
+  const config = data.config;
+  const [draft, setDraft] = useState(() => pcDraftOf(config));
+  const [dirty, setDirty] = useState(false);
+  const [err, setErr] = useState('');
+  const [st, save] = useSave(refresh);
+  const key = JSON.stringify(pcDraftOf(config));
+  useEffect(() => { if (!dirty) setDraft(pcDraftOf(config)); }, [key]);
+  const set = (k, v) => { setDraft({ ...draft, [k]: v }); setDirty(true); };
+  const setPart = (i, k, v) => set('parts', draft.parts.map((p, j) => (j === i ? { ...p, [k]: v } : p)));
+
+  const submit = async e => {
+    e.preventDefault();
+    let body;
+    try { body = pcSettingsFrom(draft); } catch (x) { setErr(x.message); return; }
+    setErr('');
+    if (await save(body)) setDirty(false);
+  };
+  const now = data.now;
+  const totals = pcTotals(draft);
+
+  return html`<${Card} icon="bolt" title="Your PC" sub="What the estimate is built from. Saving applies from the next reading." class="mb">
+    <form onSubmit=${submit} novalidate>
+      <div class="section-title">Processor (CPU)</div>
+      <p class="help">Windows can't report the CPU's power without a driver, so it's estimated from how busy the CPU is,
+        between these two figures. Look up your CPU's TDP or package power for full load; desktop CPUs often idle at 10–30 W.</p>
+      <div class="form-row">
+        <label class="field">Power at idle (W)
+          <input type="number" min="0" max="500" step="any" value=${draft.cpuIdleWatts} onInput=${e => set('cpuIdleWatts', e.target.value)} /></label>
+        <label class="field">Power at full load (W)
+          <input type="number" min="1" max="1000" step="any" value=${draft.cpuMaxWatts} onInput=${e => set('cpuMaxWatts', e.target.value)} /></label>
+      </div>
+
+      <div class="section-title">Graphics card (GPU)</div>
+      <p class="help">${now && now.gpuOk
+        ? html`Measured by the NVIDIA driver, so there's nothing to set. Right now: <b>${fmtW(now.gpuW)}</b>.`
+        : 'No NVIDIA graphics card was found, so the GPU counts as 0 W. Other graphics cards can’t be read yet: to count one, add it as a part below with its typical power.'}</p>
+
+      <div class="section-title">Parts and accessories</div>
+      <p class="help">Things the PC powers, inside the case or over USB. Fill in the ones you want counted; an empty box
+        isn't counted. The hints are typical figures.</p>
+      <div class="list parts">
+        ${draft.parts.map((p, i) => html`<div class="li">
+          <div class="grow">${p.preset
+            ? html`<b>${p.name}</b><div class="note">${p.hint}</div>`
+            : html`<input class="part-name" value=${p.name} maxlength="40" placeholder="Name, e.g. Speakers" aria-label="Part name"
+                onInput=${e => setPart(i, 'name', e.target.value)} />`}</div>
+          <${WattsBox} value=${p.watts} label=${(p.name || 'Part') + ' watts'} placeholder=${p.preset ? '–' : ''} onInput=${v => setPart(i, 'watts', v)} />
+          ${p.preset ? html`<span class="part-gap"></span>`
+            : html`<button type="button" class="ghost" onClick=${() => set('parts', draft.parts.filter((_, j) => j !== i))}>Remove</button>`}
+        </div>`)}
+        <div class="li">
+          <div class="grow"><b>Everything else</b>
+            <div class="note">The motherboard and anything not listed. 40 W is a rough figure for a whole typical PC besides the CPU and GPU, so lower it as you fill in parts above (a motherboard alone is often 20–35 W).</div></div>
+          <${WattsBox} value=${draft.otherWatts} label="Everything else watts" placeholder="" onInput=${v => set('otherWatts', v)} />
+          <span class="part-gap"></span>
+        </div>
+      </div>
+      <div class="form-row">
+        <button type="button" onClick=${() => set('parts', [...draft.parts, { name: '', watts: '', preset: false }])}>Add your own</button>
+      </div>
+
+      <div class="section-title">Power supply and monitor</div>
+      <div class="form-row">
+        <label class="field">Power supply efficiency (%)
+          <input type="number" min="51" max="100" step="any" value=${draft.psuPercent} onInput=${e => set('psuPercent', e.target.value)} /></label>
+        <label class="field">Monitor power (W)
+          <input type="number" min="0" max="1000" step="any" placeholder="0 = leave out" value=${draft.monitorWatts} onInput=${e => set('monitorWatts', e.target.value)} /></label>
+      </div>
+      <p class="help">The power supply loses some power as heat: an 80 Plus Bronze unit is about 85% efficient, Gold about 88–90%.
+        The monitor has its own plug, so it's counted as it is, and only while you're at the PC (often 15–40 W).</p>
+
+      <div class="section-title">Tracking</div>
+      <div class="form-row">
+        <label class="field">Idle after (minutes)
+          <input type="number" min="1" max="1440" step="1" value=${draft.idleMinutes} onInput=${e => set('idleMinutes', e.target.value)} /></label>
+        <label class="field">Take a reading every (seconds)
+          <input type="number" min="1" max="60" step="1" value=${draft.sampleSeconds} onInput=${e => set('sampleSeconds', e.target.value)} /></label>
+      </div>
+      <p class="help">${config.idleTimerOk
+        ? 'The PC counts as idle after that long without keyboard or mouse input.'
+        : 'Idle detection isn’t available on this PC, so the PC never counts as idle.'}</p>
+
+      ${totals && html`<div class="rows">
+        <div class="r"><span>Parts and everything else</span><b>${fmtW(totals.rest)}</b></div>
+        <div class="r"><span>At the wall, CPU idle (without GPU and monitor)</span><b>${fmtW(totals.idle)}</b></div>
+        <div class="r"><span>At the wall, CPU at full load (without GPU and monitor)</span><b>${fmtW(totals.full)}</b></div>
+        ${now && html`<div class="r"><span>Right now, everything</span><b>${fmtW(now.wallW)}</b></div>`}
+      </div>`}
+
+      <p class="error" role="alert">${err || st.error}</p>
+      <div class="actions">
+        ${st.ok && !dirty && html`<span class="saved">Saved</span>`}
+        ${dirty && html`<button type="button" class="ghost" onClick=${() => { setDraft(pcDraftOf(config)); setDirty(false); setErr(''); }}>Undo changes</button>`}
+        <button type="submit" class="primary" disabled=${st.busy}>Save</button>
+      </div>
+    </form>
+  <//>`;
+}
+
+// ---------- App (desktop app only) ----------
+// The app answers every message with its state: { type: 'app', version, startAtSignIn, checking, error }.
+function useDesktopApp() {
+  const [app, setApp] = useState(null);
+  useEffect(() => {
+    if (!desktop) return;
+    const onMessage = e => { if (e.data && e.data.type === 'app') setApp(e.data); };
+    const ask = () => desktop.postMessage({ type: 'getApp' });
+    desktop.addEventListener('message', onMessage);
+    window.addEventListener('focus', ask);
+    ask();
+    return () => { desktop.removeEventListener('message', onMessage); window.removeEventListener('focus', ask); };
+  }, []);
+  return app;
+}
+
+function AppSettings({ app }) {
+  if (!app) return html`<${Card} icon="home" title="Desktop app"><div class="empty">Loading…</div><//>`;
+  return html`<${Card} icon="home" title="Desktop app" sub=${'Version ' + app.version} class="mb">
+    <div class="list">
+      <div class="li">
+        <div class="grow"><b>Launch at sign-in</b>
+          <div class="note">Start tracking in the tray whenever you sign in to Windows.</div></div>
+        <${Switch} on=${app.startAtSignIn} label="Launch at sign-in"
+          onChange=${on => desktop.postMessage({ type: 'setStartAtSignIn', on })} />
+      </div>
+      <div class="li">
+        <div class="grow"><b>Updates</b>
+          <div class="note">Looks for a newer version on GitHub. This is the only time the app goes online.</div></div>
+        <button type="button" disabled=${app.checking} onClick=${() => desktop.postMessage({ type: 'checkForUpdates' })}>
+          ${app.checking ? 'Checking…' : 'Check for updates'}</button>
+      </div>
+    </div>
+    <p class="help">Closing this window keeps tracking in the tray: click the tray icon to open it again. To stop
+      tracking, right-click the tray icon and choose <b>Exit and stop tracking</b>.</p>
+    <p class="error" role="alert">${app.error || ''}</p>
+  <//>`;
+}
+
+// ---------- the page ----------
 export function Settings({ data, games, refresh }) {
+  const [tab, setTab] = useState(tabFromHash);
+  const app = useDesktopApp();
+  useEffect(() => {
+    const onHash = () => setTab(tabFromHash());
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
   const c = data.config;
+  // Every tab stays rendered and only the chosen one shows, so switching tabs keeps unsaved typing.
   return html`
     <${PageTop} title="Settings" sub="Saved to config.json on this PC" />
-    <${Appearance} config=${c} refresh=${refresh} />
-    <${BillSettings} config=${c} refresh=${refresh} />
-    <${GameSettings} games=${games} refresh=${refresh} />
-    <${Card} icon="bolt" title="Hardware estimates" sub="Edit these in config.json; see the README for how to tune them">
-      <div class="rows">
-        <div class="r"><span>CPU power</span><b>${c.cpuIdleWatts} W idle – ${c.cpuMaxWatts} W at full load</b></div>
-        <div class="r"><span>Rest of the system</span><b>${c.otherWatts} W</b></div>
-        <div class="r"><span>Power supply efficiency</span><b>${Math.round(c.psuEfficiency * 100)}%</b></div>
-        <div class="r"><span>Reading every</span><b>${c.sampleSeconds} s</b></div>
-        <div class="r"><span>Idle detection</span><b>${c.idleTimerOk ? 'on' : 'not available on this PC'}</b></div>
-      </div>
-    <//>`;
+    <nav class="tabs" aria-label="Settings sections">
+      ${TABS.map(t => html`<a href=${'#settings/' + t.id} aria-current=${t.id === tab ? 'page' : null}>${t.name}</a>`)}
+    </nav>
+    <div hidden=${tab !== 'look'}><${Appearance} config=${c} refresh=${refresh} /></div>
+    <div hidden=${tab !== 'bill'}><${BillSettings} config=${c} refresh=${refresh} /></div>
+    <div hidden=${tab !== 'games'}><${GameSettings} games=${games} refresh=${refresh} /></div>
+    <div hidden=${tab !== 'pc'}><${PcSettings} data=${data} refresh=${refresh} /></div>
+    ${desktop && html`<div hidden=${tab !== 'app'}><${AppSettings} app=${app} /></div>`}`;
 }

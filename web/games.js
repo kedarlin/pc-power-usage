@@ -68,12 +68,12 @@ export function Games({ data, games }) {
   return html`
     <${PageTop} title="Games" sub="How long each game runs and what it costs to play">
       ${playing.length > 0 && html`<${Pill} kind="good">Playing ${playing.join(', ')}<//>`}
-      <a class="chip" href="#settings">${plural(list.filter(t => t.installed).length, 'game')} tracked</a>
+      <a class="chip" href="#settings/games">${plural(list.filter(t => t.installed).length, 'game')} tracked</a>
     <//>
 
     ${sources === 0 && html`<${Card} icon="folder" title="Set up game tracking" class="mb">
       <p class="note">Turn on your game launchers or add the folder your games are installed in, and play time is recorded from then on.</p>
-      <a class="link-btn" href="#settings">Open settings</a>
+      <a class="link-btn" href="#settings/games">Open settings</a>
     <//>`}
 
     <div class="grid g3">
@@ -142,7 +142,7 @@ export function Games({ data, games }) {
     </div>
 
     <${Card} icon="game" title="Your games" sub="Every game found, and every game played. A deleted game keeps its record.">
-      ${!list.length ? html`<div class="empty">No games found yet. <a class="link-btn" href="#settings">Check the game settings</a></div>` : html`
+      ${!list.length ? html`<div class="empty">No games found yet. <a class="link-btn" href="#settings/games">Check the game settings</a></div>` : html`
         <div class="table-wrap"><table>
           <tr><th>Game</th><th>Played</th><th>Sessions</th><th>Last played</th><th>Average power</th>
             ${priced && html`<th>Cost per hour</th>`}<th>kWh</th>${priced && html`<th>Cost</th>`}</tr>

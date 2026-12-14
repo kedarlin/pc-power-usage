@@ -39,8 +39,8 @@ a live dashboard in its own window, or in your browser at **http://localhost:478
 - **Nothing leaves your PC.** The logger makes no internet connections: no accounts,
   no telemetry or analytics, no automatic update checks. It works the same with the network
   unplugged.
-- **The one exception is yours to trigger:** **Check for updates** in the desktop app's tray
-  menu asks GitHub for the latest release, only when you click it.
+- **The one exception is yours to trigger:** **Check for updates** in the desktop app
+  (**Settings > App**) asks GitHub for the latest release, only when you click it.
 - **The dashboard loads nothing from outside.** No web fonts, CDNs or tracking scripts. The
   page only talks to the logger on your own machine.
 - **Your data stays on this PC** in `%LocalAppData%\PC Power Usage\`: `data\` (totals and log)
@@ -80,12 +80,13 @@ with a tray icon, no PowerShell needed.
    **`PCPowerUsage-win-Portable.zip`**, unzip it anywhere and run **`PowerUsage.exe`**.
 2. Windows may say "Windows protected your PC", because the installer isn't signed yet. Click
    **More info**, then **Run anyway**.
-3. The dashboard opens. Turn on **Launch at sign-in** to keep tracking from every sign-in.
+3. The dashboard opens. Turn on **Launch at sign-in** in **Settings > App** to keep tracking
+   from every sign-in.
 
 It's for Windows 10 and 11, 64-bit. The window uses the Microsoft Edge WebView2 Runtime, which
 Windows already has.
 
-- **Updates:** right-click the tray icon and choose **Check for updates**. If there's a newer
+- **Updates:** open **Settings > App** and click **Check for updates**. If there's a newer
   version it asks before installing, pauses tracking for a moment and starts again. The
   portable zip doesn't update itself: download the new one instead.
 - **Your settings and history are kept** in `%LocalAppData%\PC Power Usage\` (see
@@ -94,14 +95,15 @@ Windows already has.
 - **Uninstall** from Windows Settings > Apps. It stops tracking and removes the sign-in
   shortcut. Your settings and history stay until you delete that folder yourself.
 
-- **Launch at sign-in** is off on a fresh install. Turn it on to start monitoring in the
-  Windows tray when you sign in. If `install.ps1` already starts the logger from the same
-  folder at sign-in, that shortcut is carried over to the desktop app. A shortcut for another
-  copy is left alone.
-- **Closing the window keeps monitoring** in the Windows tray, and so does **Hide to tray**.
-  Double-click the tray icon to reopen the dashboard.
-- To stop, right-click the tray icon and choose **Exit and stop tracking**. It saves your totals
-  first. Turn off **Launch at sign-in** to keep it stopped the next time you sign in.
+- **Launch at sign-in** (in **Settings > App**) is off on a fresh install. Turn it on to start
+  monitoring in the Windows tray when you sign in. If `install.ps1` already starts the logger
+  from the same folder at sign-in, that shortcut is carried over to the desktop app. A shortcut
+  for another copy is left alone.
+- **Closing the window keeps monitoring** in the Windows tray. Click the tray icon to reopen the
+  dashboard.
+- **Right-click the tray icon** to see what the PC is drawing right now (wall, CPU and GPU
+  watts, updated while the menu is open), or to stop: **Exit and stop tracking** saves your
+  totals first. Turn off **Launch at sign-in** to keep it stopped the next time you sign in.
 - **It stays offline.** The window only opens the dashboard on this PC, and the WebView2
   SmartScreen check, which would send page addresses to Microsoft, is turned off.
 
@@ -139,12 +141,13 @@ cd pc-power-usage
 
 Then:
 
-- open **Settings** on the dashboard to pick a colour theme, enter your electricity price, bill
-  period, budget and monitor (see [Your electricity bill](#your-electricity-bill)), and choose
-  which game launchers and folders to track (see [Games](#games-play-time-per-game)). Everything
-  there is saved at once and shows up in every open dashboard tab, no restart needed,
-- edit `config.json` for your hardware (see [Settings](#settings) and
-  [Tuning it for your PC](#tuning-it-for-your-pc)). Changes are picked up within about 30 seconds.
+- open **Settings** on the dashboard. Its tabs cover the colour theme (**Look**), your
+  electricity price, bill period and budget (**Electricity bill**, see
+  [Your electricity bill](#your-electricity-bill)), which game launchers and folders to track
+  (**Games**, see [Games](#games-play-time-per-game)), and your hardware: CPU, parts and
+  accessories, power supply and monitor (**Your PC**, see
+  [Tuning it for your PC](#tuning-it-for-your-pc)). Everything there is saved to `config.json`
+  and shows up in every open dashboard tab, no restart needed.
 
 Running `start.cmd` again is harmless: a second copy of the logger exits straight away.
 
@@ -312,11 +315,12 @@ falls back to its default.
 | Key | Default | Meaning |
 |---|---|---|
 | `CpuIdleWatts` / `CpuMaxWatts` | `25` / `88` | CPU estimate range. Set the max to your CPU's power limit (88 W = Ryzen 5 7500F) |
-| `OtherWatts` | `40` | allowance for motherboard, RAM, drives, fans and anything else inside the case |
+| `OtherWatts` | `40` | "everything else": the motherboard and anything not listed in `Parts`. Without `Parts`, it covers RAM, drives and fans too |
+| `Parts` | `[]` | parts and accessories with their own watts, e.g. `[{ "Name": "RAM", "Watts": 6 }, { "Name": "Keyboard", "Watts": 2 }]`. Counted on top of `OtherWatts` |
 | `PsuEfficiency` | `0.88` | depends on your PSU's 80 PLUS rating |
 | `MonitorWatts` | `0` | monitor power while you're at the PC; `0` leaves the monitor out |
 | `IdleMinutes` | `10` | minutes without keyboard/mouse input before the PC counts as idle |
-| `SampleSeconds` | `5` | how often to take a reading |
+| `SampleSeconds` | `5` | how often to take a reading (1-60) |
 | `Port` | `47800` | dashboard port (needs a restart: run `uninstall.ps1` then `install.ps1`) |
 | `Currency` | `""` | shown before amounts, e.g. `"Rs "` |
 | `Prices` | `[]` | price history, e.g. `[{ "From": "", "Rate": 8 }, { "From": "2027-04-01", "Rate": 9 }]` |
@@ -330,13 +334,14 @@ falls back to its default.
 | `GamesIgnored` | `[]` | game names that are not tracked |
 
 See [Tuning it for your PC](#tuning-it-for-your-pc) for how to find the right hardware values.
-Everything from `MonitorWatts` down (except `SampleSeconds` and `Port`) can also be set from
-the dashboard's **Settings** page.
+Everything except `Port` can also be set from the dashboard's **Settings** page; the hardware
+values are on its **Your PC** tab.
 
 ## Tuning it for your PC
 
 The defaults fit one particular build (Ryzen 5 7500F, NVIDIA GPU, a few fans and drives).
-For good numbers on your PC, work out these four values.
+For good numbers on your PC, work out these four values. All of them are on
+**Settings > Your PC**, with typical figures next to each part.
 
 ### 1. CPU: `CpuMaxWatts` and `CpuIdleWatts`
 
@@ -368,14 +373,21 @@ While HWiNFO is open you can also check your max: run something that loads every
 - **NVIDIA:** nothing to do, it's measured. Check by running `nvidia-smi` in a terminal:
   it should show a power reading.
 - **AMD / Intel GPU:** not measured yet, so it reads 0 W. As a rough workaround, add your
-  GPU's typical draw to `OtherWatts`: idle is around 10-30 W for most desktop cards. HWiNFO
+  GPU as a part on **Settings > Your PC** with its typical draw: idle is around 10-30 W for most
+  desktop cards. HWiNFO
   shows the real value as **GPU Power** / **Total Board Power**. This is a fixed guess and
   won't follow gaming load.
 - **Integrated graphics only:** already included in the CPU's power, nothing to add.
 
-### 3. Rest of the system: `OtherWatts`
+### 3. Rest of the system: `Parts` and `OtherWatts`
 
-Add up what's in your PC. These are rough, typical figures:
+On **Settings > Your PC**, fill in the parts you have (RAM, drives, fans, RGB, keyboard, mouse,
+USB devices) and add your own with **Add your own**. A part left empty isn't counted.
+**Everything else** (`OtherWatts`) is the motherboard plus anything you haven't listed: it's 40 W
+by default, a rough figure for a whole typical PC besides the CPU and GPU, so lower it as you
+fill in parts. Or skip the parts and put the whole total in **Everything else**.
+
+These are rough, typical figures:
 
 | Part | Typical draw |
 |---|---|
@@ -418,11 +430,12 @@ The most reliable way to tune is a **plug-in wall power meter** (cheap, availabl
 anywhere). Plug the PC into it, then compare its reading with the dashboard's **Wall**
 figure, once while idle and once under load:
 
-- Both readings off by about the same number of watts: adjust `OtherWatts`.
+- Both readings off by about the same number of watts: adjust **Everything else** (`OtherWatts`).
 - Idle matches but load is off: adjust `CpuMaxWatts`.
 - Idle is off but load matches: adjust `CpuIdleWatts`.
 
-Settings reload within about 30 seconds, so you can tweak and watch the dashboard update.
+Settings saved from the dashboard apply from the next reading (edits to `config.json` within
+about 30 seconds), so you can tweak and watch the dashboard update.
 
 ## How the numbers are worked out
 
@@ -432,7 +445,7 @@ Every `SampleSeconds`:
 |---|---|
 | GPU | measured: board power from the NVIDIA driver (`nvidia-smi`), summed over all NVIDIA GPUs |
 | CPU | **estimated**: `idle + (max - idle) x CPU usage %`. Reading real CPU package power needs a kernel driver, which this tool deliberately avoids |
-| Rest of system | the fixed `OtherWatts` allowance |
+| Rest of system | fixed: `OtherWatts` plus every part in `Parts` |
 | Monitor | `MonitorWatts` while you're at the PC, 0 while idle |
 | Wall | `(CPU + GPU + rest) / PsuEfficiency + monitor`. The PSU loses some power converting it; the monitor has its own plug |
 
@@ -481,7 +494,7 @@ last 30 seconds are lost. Older `daily.csv` files with only the first five colum
 | `web\` | the dashboard (see below) |
 | `start.cmd` | the one command that starts everything (the desktop app if it's built, otherwise `install.ps1`) |
 | `install.ps1` / `uninstall.ps1` | add/remove the Startup shortcut and start/stop the logger |
-| `desktop\` | the Windows desktop app (C#, WebView2): window, tray icon, sign-in shortcut, updates |
+| `desktop\` | the Windows desktop app (C#, WebView2): window, tray icon, sign-in shortcut, updates. The Settings page's App tab talks to it through WebView2 messages |
 | `Directory.Build.props` | the app's version number |
 | `build-desktop.ps1` / `build\publish.ps1` | build the portable ZIP / the installer and release packages |
 | `config.example.json` | settings template (copied to `config.json` on install) |
@@ -540,7 +553,7 @@ page, `config.json` and the logger never disagree.
   doesn't come from this PC (`Request.IsLocal`). It serves the files in `web\` (only a fixed list of file types, never anything outside that
   folder) and these routes: `/api/live` (JSON:
   current reading, config, last 30 min of samples, daily totals, the last 70 days of hourly
-  totals), `/api/games` (launchers, folders, installed games, what's running, all sessions) and
+  totals), `/api/now` (just the current reading, for the desktop app's tray menu), `/api/games` (launchers, folders, installed games, what's running, all sessions) and
   `POST /api/settings` (saves the dashboard's settings to `config.json`; only the fields sent change).
 - **Why the settings endpoint is picky:** "this PC only" doesn't stop *other websites* open
   in your browser from sending requests to `localhost`. So `/api/settings` only accepts a JSON

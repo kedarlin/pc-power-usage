@@ -14,7 +14,7 @@ function BudgetCard({ cfg, cost, projCost }) {
   if (!state) {
     return html`<${Card} icon="wallet" title="Budget">
       <p class="note">No budget set. Add one to get a Windows notification before the bill runs over.</p>
-      <a class="link-btn" href="#settings">Set a budget</a>
+      <a class="link-btn" href="#settings/bill">Set a budget</a>
     <//>`;
   }
   const pct = Math.round(cost / b * 100);
@@ -86,7 +86,7 @@ export function Bill({ data, games }) {
 
   return html`
     <${PageTop} title="Bill & budget" sub=${cycleLabel(cfg, c) + ' · day ' + per.dayNo + ' of ' + c.days}>
-      <a class="chip" href="#settings">${priced ? money(cfg, rate) + ' per kWh' : 'Set your price'}</a>
+      <a class="chip" href="#settings/bill">${priced ? money(cfg, rate) + ' per kWh' : 'Set your price'}</a>
     <//>
 
     <div class="grid g21">
@@ -96,7 +96,7 @@ export function Bill({ data, games }) {
           <div class="note">${fmtKWh(t.wall)} kWh${kg !== null ? ' · ≈ ' + fmtCo2(kg) : ''}</div>`
         : html`
           <div class="figure"><span class="hero">${fmtKWh(t.wall)}<small>kWh</small></span></div>
-          <div class="note">Set your electricity price to see the bill build up. <a class="link-btn" href="#settings">Set price</a></div>`}
+          <div class="note">Set your electricity price to see the bill build up. <a class="link-btn" href="#settings/bill">Set price</a></div>`}
         <div class="progress" title=${per.dayNo + ' of ' + c.days + ' days'}><div style=${{ width: Math.min(100, per.dayNo / c.days * 100).toFixed(1) + '%' }}></div></div>
         <div class="note">Day ${per.dayNo} of ${c.days}</div>
         <${Rows} rows=${[
