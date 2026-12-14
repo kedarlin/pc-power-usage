@@ -437,8 +437,14 @@ couple of points worse than its rating.
 ### Checking it against reality
 
 The most reliable way to tune is a **plug-in wall power meter** (cheap, available almost
-anywhere). Plug the PC into it, then compare its reading with the dashboard's **Wall**
-figure, once while idle and once under load:
+anywhere). **Settings > Your PC > Check against a wall meter** does the maths for you: plug only
+the PC into the meter (not the monitor), type the meter's watts once while idle and once while a
+test loads every CPU core, and it works out **CPU power at full load** and **Everything else**.
+Each step pairs the meter's number with the app's next three readings, so keep it running for
+about 15 seconds. **Use these figures** fills them in; **Save** keeps them.
+
+To tune by hand instead, compare the meter with the dashboard's **Wall** figure, once while idle
+and once under load:
 
 - Both readings off by about the same number of watts: adjust **Everything else** (`OtherWatts`).
 - Idle matches but load is off: adjust `CpuMaxWatts`.

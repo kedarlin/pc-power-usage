@@ -3,7 +3,7 @@
 // their button. Every open dashboard tab updates straight away.
 import { html, useState, useEffect } from './vendor/preact-htm.js';
 import { PageTop, Card, saveSettings } from './ui.js';
-import { dateKey, parseKey, fmtDay, fmtW, fmtHour, inBand, SOURCE_NAMES, plural } from './lib.js';
+import { dateKey, parseKey, fmtDay, fmtW, fmtHour, inBand, calibrate, SOURCE_NAMES, plural } from './lib.js';
 
 // The desktop app shows the dashboard in WebView2, which gives the page this message channel to
 // the app. In a normal browser it's missing, and so is the App tab.
@@ -439,6 +439,8 @@ function PcSettings({ data, refresh }) {
         ? 'The PC counts as idle after that long without keyboard or mouse input.'
         : 'Idle detection isn’t available on this PC, so the PC never counts as idle.'}</p>
 
+      <${Calibration} data=${data} draft=${draft} apply=${r => { setDraft({ ...draft, cpuMaxWatts: String(r.cpuMaxWatts), otherWatts: String(r.otherWatts) }); setDirty(true); }} />
+
       ${totals && html`<div class="rows">
         <div class="r"><span>Parts and everything else</span><b>${fmtW(totals.rest)}</b></div>
         <div class="r"><span>At the wall, CPU idle (without GPU and monitor)</span><b>${fmtW(totals.idle)}</b></div>
@@ -454,6 +456,67 @@ function PcSettings({ data, refresh }) {
       </div>
     </form>
   <//>`;
+}
+
+// Wall meter check: two readings (idle, then CPU busy), each paired with the app's own reading at
+// that moment, tune CPU full load and "Everything else". The result fills the form; Save keeps it.
+function Calibration({ data, draft, apply }) {
+  const [meter, setMeter] = useState({ idle: '', busy: '' });
+  const [taken, setTaken] = useState({ idle: null, busy: null });
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState('');
+  // The GPU's watts jump around from one reading to the next, so a step averages the next three
+  // fresh readings (/api/now) rather than trusting the one on screen, which may be seconds old.
+  const record = async step => {
+    const wall = Number(meter[step]);
+    if (!(wall > 0) || wall > 3000) { setErr('Type the watts the meter shows, e.g. 95.'); return; }
+    setErr(''); setBusy(step);
+    try {
+      const got = [];
+      let last = 0;
+      for (let tries = 0; got.length < 3 && tries < 40; tries++) {
+        const r = await fetch('/api/now', { cache: 'no-store' });
+        const n = r.ok ? await r.json() : null;
+        if (n && n.t !== last) { got.push(n); last = n.t; }
+        if (got.length < 3) await new Promise(res => setTimeout(res, 500));
+      }
+      if (got.length < 3) throw new Error('No new readings from the logger. Is it running?');
+      const avg = k => got.reduce((a, n) => a + n[k], 0) / got.length;
+      // The app's estimate for the PC alone: the monitor isn't on the meter.
+      setTaken(t => ({ ...t, [step]: { wall, cpuUtil: avg('cpuUtil'), gpuW: avg('gpuW'), appW: avg('wallW') - avg('monW') } }));
+    } catch (e) { setErr(e.message); }
+    setBusy('');
+  };
+  const cfg = {
+    psuEfficiency: Number(draft.psuPercent) / 100, cpuIdleWatts: Number(draft.cpuIdleWatts),
+    parts: draft.parts.filter(p => p.watts.trim() !== '').map(p => ({ watts: Number(p.watts) || 0 })),
+  };
+  const result = taken.idle && taken.busy ? calibrate(cfg, taken.idle, taken.busy) : null;
+  // A plain function, not a component: a component made here would remount (and drop focus) on every key.
+  const step = (id, n, title, hint) => html`<div class="li">
+    <div class="grow"><b>${n}. ${title}</b><div class="note">${hint}</div>
+      ${taken[id] && html`<div class="note">Recorded: meter ${fmtW(taken[id].wall)}, app ${fmtW(taken[id].appW)}, CPU ${Math.round(taken[id].cpuUtil)}% busy</div>`}</div>
+    <label class="watts"><input type="number" min="1" max="3000" step="any" inputmode="decimal" aria-label=${'Meter reading, ' + title}
+      value=${meter[id]} onInput=${e => setMeter({ ...meter, [id]: e.target.value })} /> W</label>
+    <button type="button" disabled=${!!busy} onClick=${() => record(id)}>${busy === id ? 'Recording…' : taken[id] ? 'Record again' : 'Record'}</button>
+  </div>`;
+
+  return html`<div class="section-title">Check against a wall meter</div>
+    <p class="help">Have a plug-in power meter? Plug only the PC into it (not the monitor), then record two readings. Each one
+      pairs the meter's watts with the app's next three readings, so keep the step running for about 15 seconds.</p>
+    <div class="list parts calib">
+      ${step('idle', 1, 'Idle', 'Close heavy apps and wait a minute, then type the meter’s watts.')}
+      ${step('busy', 2, 'CPU busy', 'Run a test that loads every core (Cinebench, say) and type the meter’s watts while it runs.')}
+    </div>
+    ${result && (result.error
+      ? html`<p class="error" role="alert">${result.error}</p>`
+      : html`<div class="rows">
+          <div class="r"><span>CPU power at full load</span><b>${fmtW(Number(draft.cpuMaxWatts))} → ${fmtW(result.cpuMaxWatts)}</b></div>
+          <div class="r"><span>Everything else</span><b>${fmtW(Number(draft.otherWatts))} → ${fmtW(result.otherWatts)}</b></div>
+          ${result.partsTooHigh && html`<p class="note">The parts you listed add up to more than the meter allows, so Everything else is 0 W. Some part figures are probably too high.</p>`}
+          <div class="actions"><button type="button" onClick=${() => apply(result)}>Use these figures</button></div>
+        </div>`)}
+    <p class="error" role="alert">${err}</p>`;
 }
 
 // ---------- App (desktop app only) ----------

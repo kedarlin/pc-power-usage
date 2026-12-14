@@ -337,6 +337,7 @@ input:focus, select:focus, button:focus-visible, a:focus-visible { outline: 2px 
 .parts .watts input { width: 84px; text-align: right; }
 .parts .part-name { width: 100%; max-width: 320px; }
 .parts .part-gap, .parts .li > button { width: 76px; flex: none; }
+.parts.calib .li > button { width: 120px; }
 
 /* time-of-use prices: one cell per hour, dearer hours red, cheaper green */
 .band-strip { display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; margin: 4px 0 2px; }
