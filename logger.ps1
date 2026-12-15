@@ -291,20 +291,27 @@ $Apps = Read-DataFile $AppsPath ${function:ConvertFrom-AppsCsv}
 $NvidiaSmi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
 if (-not $NvidiaSmi) { Write-Log 'nvidia-smi not found; GPU power will read as 0 W' }
 
-# Board power reported by the NVIDIA driver, summed over all NVIDIA GPUs. $null if unavailable.
-function Get-GpuWatts {
+# Board power reported by the NVIDIA driver, summed over all NVIDIA GPUs, and how busy the
+# busiest one is (%), from the same call: @{ Watts; Util } ($null Util if not reported).
+# $null if unavailable.
+function Get-GpuReading {
     if (-not $NvidiaSmi) { return $null }
     try {
         $total = 0.0
         $any = $false
-        foreach ($line in @(& $NvidiaSmi --query-gpu=power.draw --format=csv,noheader,nounits 2>$null)) {
-            $w = 0.0
-            if ([double]::TryParse(([string]$line).Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$w)) {
+        $util = $null
+        foreach ($line in @(& $NvidiaSmi --query-gpu=power.draw,utilization.gpu --format=csv,noheader,nounits 2>$null)) {
+            $parts = ([string]$line).Split(',')
+            $w = 0.0; $u = 0.0
+            if ([double]::TryParse($parts[0].Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$w)) {
                 $total += $w
                 $any = $true
             }
+            if ($parts.Count -gt 1 -and [double]::TryParse($parts[1].Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$u)) {
+                if ($null -eq $util -or $u -gt $util) { $util = $u }
+            }
         }
-        if ($any) { return $total }
+        if ($any) { return @{ Watts = $total; Util = $util } }
     } catch { }
     $null
 }
@@ -324,6 +331,36 @@ function New-CpuCounter {
 }
 
 $cpuCounter = New-CpuCounter
+
+# The busiest processor core's use (%) since the last call, for telling whether a game is held
+# back by the processor: games lean on one main thread, which the total hides. Read only while
+# a game runs; $null on the first call after a pause, which has nothing recent to compare with.
+$CoreCategory = $null; $CoreCounterName = $null
+foreach ($spec in @(@('Processor Information', '% Processor Utility'), @('Processor', '% Processor Time'))) {
+    try {
+        $c = New-Object Diagnostics.PerformanceCounterCategory $spec[0]
+        if ($c.ReadCategory().Contains($spec[1])) { $CoreCategory = $c; $CoreCounterName = $spec[1]; break }
+    } catch { }
+}
+if (-not $CoreCategory) { Write-Log 'no per-core CPU counters; games will not show what limits them' }
+$PrevCoreRead = $null; $PrevCoreUtc = [DateTime]::MinValue
+
+function Get-TopCoreUtil {
+    if (-not $CoreCategory) { return $null }
+    $read = $CoreCategory.ReadCategory()[$CoreCounterName]
+    $nowUtc = [DateTime]::UtcNow
+    $prev = $script:PrevCoreRead
+    $fresh = $prev -and ($nowUtc - $script:PrevCoreUtc).TotalSeconds -le $cfg.SampleSeconds * 3
+    $script:PrevCoreRead = $read; $script:PrevCoreUtc = $nowUtc
+    if (-not $fresh) { return $null }
+    $top = 0.0
+    foreach ($inst in @($read.Keys)) {
+        if ($inst -like '*_Total' -or -not $prev.Contains($inst)) { continue }
+        $v = [Diagnostics.CounterSample]::Calculate($prev[$inst].Sample, $read[$inst].Sample)
+        if ($v -gt $top) { $top = $v }
+    }
+    [Math]::Min(100.0, $top)
+}
 
 # Seconds since the last keyboard or mouse input in this Windows session (GetLastInputInfo).
 # Compiled once at startup; if that fails, idle detection is simply off.
@@ -621,7 +658,8 @@ function Add-Sample {
     }
     # CPU power is not readable without a kernel driver, so estimate it linearly from usage.
     $cpuW  = $cfg.CpuIdleWatts + ($cfg.CpuMaxWatts - $cfg.CpuIdleWatts) * $util / 100
-    $gpu   = Get-GpuWatts
+    $gpuRead = Get-GpuReading
+    $gpu   = if ($gpuRead) { $gpuRead.Watts } else { $null }
     $gpuW  = if ($null -eq $gpu) { 0.0 } else { $gpu }
     $idleSec = Get-IdleSeconds
     $idle  = $idleSec -ge $cfg.IdleMinutes * 60
@@ -667,7 +705,13 @@ function Add-Sample {
     $playing = @()
     try {
         $playing = @(Get-RunningGames)
-        foreach ($g in @(Add-GameSample $GameSessions $LastSession $playing $now $dt $wallWh)) { Write-Log "game started: $g" }
+        # What limits the game needs both figures; without GPU use (no NVIDIA card) it isn't recorded.
+        $load = $null
+        if ($playing.Count) {
+            $top = Get-TopCoreUtil
+            if ($null -ne $top -and $gpuRead -and $null -ne $gpuRead.Util) { $load = @{ GpuUtil = $gpuRead.Util; TopCore = $top } }
+        } else { $script:PrevCoreRead = $null }
+        foreach ($g in @(Add-GameSample $GameSessions $LastSession $playing $now $dt $wallWh $load)) { Write-Log "game started: $g" }
         Clear-Problem 'games' 'game tracking working again'
     } catch { Write-Problem 'games' "game tracking failed: $_" }
 

@@ -135,6 +135,29 @@ $counted = @(Get-CountedSessions $sessions)
 Check 'a 5-second session does not count' $counted.Count 1
 Check 'counted sessions oldest first' $counted[0].Start.ToString('HH:mm:ss') '19:59:55'
 
+# ---- what limits a game ---------------------------------------------------------------------
+
+Check 'graphics card flat out: it limits the game' (Get-LimitKind 97 100) 'gpu'
+Check 'one core flat out, graphics card not: the processor limits it' (Get-LimitKind 70 95) 'cpu'
+Check 'neither flat out: capped' (Get-LimitKind 60 50) 'capped'
+Check 'a busy core that Windows moved around (80%) still counts' (Get-LimitKind 60 80) 'cpu'
+$ls = @{}; $ll = @{}
+$tl = T '2026-12-10 20:00:00'
+[void](Add-GameSample $ls $ll @('Shooter') $tl 5 10)                                              # no reading yet
+[void](Add-GameSample $ls $ll @('Shooter') $tl.AddSeconds(5) 5 10 @{ GpuUtil = 99; TopCore = 60 })
+[void](Add-GameSample $ls $ll @('Shooter') $tl.AddSeconds(10) 5 10 @{ GpuUtil = 99; TopCore = 70 })
+[void](Add-GameSample $ls $ll @('Shooter') $tl.AddSeconds(15) 5 10 @{ GpuUtil = 80; TopCore = 98 })
+[void](Add-GameSample $ls $ll @('Shooter') $tl.AddSeconds(20) 5 10 @{ GpuUtil = 40; TopCore = 40 })
+$sl = $ll['Shooter']
+Check 'measured time leaves out samples with no reading' $sl.MeasSec 20
+Check 'time limited by the graphics card' $sl.GpuSec 10
+Check 'time limited by the processor' $sl.CpuSec 5
+$sl.Sec = 3600; $sl.MeasSec = 3600; $sl.GpuSec = 1800; $sl.CpuSec = 900; $sl.GpuUtilSum = 79.5 * 3600; $sl.CoreSum = 67 * 3600
+$lrow = ((Format-GameSessionsCsv $ls).TrimEnd().Split("`n") | ForEach-Object { $_.TrimEnd("`r") })[1]
+Check 'load columns in the file' $lrow 'Shooter,2026-12-10 19:59:55,2026-12-10 20:00:20,1.0000,0.05000,1.0000,0.5000,0.2500,79.5,67.0'
+$lb = (ConvertFrom-GameSessionsCsv @('h', $lrow)).Rows['Shooter|2026-12-10 19:59:55']
+Check 'load columns read back' "$($lb.MeasSec) $($lb.GpuSec) $($lb.CpuSec) $($lb.GpuUtilSum / $lb.MeasSec) $($lb.CoreSum / $lb.MeasSec)" '3600 1800 900 79.5 67'
+
 # ---- sessions file --------------------------------------------------------------------------
 
 $sessions3 = @{}
@@ -146,10 +169,11 @@ foreach ($x in @(
 }
 $csv = Format-GameSessionsCsv $sessions3
 $lines = $csv.TrimEnd().Split("`n") | ForEach-Object { $_.TrimEnd("`r") }
-Check 'file header' $lines[0] 'Game,Start,End,Hours,WallKWh'
+Check 'file header' $lines[0] 'Game,Start,End,Hours,WallKWh,MeasuredHours,GpuLimitedHours,CpuLimitedHours,AvgGpuUse,AvgTopCoreUse'
 Check 'sorted oldest first, short sessions left out' $lines.Count 3
-Check 'plain row' $lines[1] 'Racer,2026-12-04 18:00:00,2026-12-04 19:00:00,1.0000,0.30000'
-Check 'name with a comma and quotes is quoted' $lines[2] '"Horizon, ""Forbidden"" West",2026-12-05 21:00:00,2026-12-05 23:30:10,2.5028,0.81250'
+Check 'plain row' $lines[1] 'Racer,2026-12-04 18:00:00,2026-12-04 19:00:00,1.0000,0.30000,0.0000,0.0000,0.0000,0.0,0.0'
+Check 'name with a comma and quotes is quoted' $lines[2] '"Horizon, ""Forbidden"" West",2026-12-05 21:00:00,2026-12-05 23:30:10,2.5028,0.81250,0.0000,0.0000,0.0000,0.0,0.0'
+Check 'a row from before the load columns still loads' (ConvertFrom-GameSessionsCsv @('h', 'Old,2026-11-01 18:00:00,2026-11-01 19:00:00,1,0.2')).Rows['Old|2026-11-01 18:00:00'].MeasSec 0
 
 $back = ConvertFrom-GameSessionsCsv ($lines + @('', 'garbage line', 'Racer,not a date,2026-12-04 19:00:00,1,0.3'))
 Check 'reads back every row' $back.Rows.Count 2
@@ -170,7 +194,7 @@ Check 'logger restart within the gap continues the session' "$($started.Count) $
 $culture = [Threading.Thread]::CurrentThread.CurrentCulture
 try {
     [Threading.Thread]::CurrentThread.CurrentCulture = 'de-DE'
-    Check 'file uses a dot in any region' ((Format-GameSessionsCsv $sessions3) -match '1\.0000,0\.30000') $true
+    Check 'file uses a dot in any region' ((Format-GameSessionsCsv $sessions3) -match '1\.0000,0\.30000,0\.0000') $true
     Check 'reading uses a dot in any region' (ConvertFrom-GameSessionsCsv $lines).Rows['Racer|2026-12-04 18:00:00'].Wh 300
 } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $culture }
 
@@ -187,6 +211,7 @@ Check 'json ignored games' ($json.ignored -join ',') 'Wallpaper Tool'
 Check 'json playing' ($json.playing -join ',') 'Racer'
 Check 'json sessions, counted only' $json.sessions.Count 2
 Check 'json session row' (($json.sessions[0][0..2] -join '|') + '|' + [double]$json.sessions[0][3] + '|' + [double]$json.sessions[0][4]) 'Racer|2026-12-04T18:00:00|2026-12-04T19:00:00|1|0.3'
+Check 'json session row has the load figures' $json.sessions[0].Count 10
 $none = @{ GamesFolders = @(); GameLaunchers = @(); GamesIgnored = @() }
 $empty = Format-GamesJson $none @{ Games = @{}; Exes = @{}; Sources = @{}; Missing = @() } @{} $null | ConvertFrom-Json
 Check 'json with nothing set up' "$($empty.folders.Count) $($empty.installed.Count) $($empty.playing.Count) $($empty.sessions.Count)" '0 0 0 0'

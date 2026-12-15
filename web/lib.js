@@ -328,12 +328,33 @@ export function histSummary(days, hist, now = new Date()) {
 // A session counts on the day it started, and its cost uses the price at the hour it started.
 export const sessCost = (config, s) => costOf(config, s[1].slice(0, 10), s[4], +s[1].slice(11, 13));
 
+// What held a game back, from load figures in hours (a session's, or several added up): the
+// time with a reading, the time the graphics card was flat out, and the time one processor core
+// was instead. gpuUse / coreUse are the averages (%). null with under a minute of readings
+// (older sessions, or no NVIDIA card). kind: 'gpu' | 'cpu' | 'capped' (neither flat out: a
+// frame-rate cap or V-Sync, or a light game) when it held for at least half the time, else 'mixed'.
+export function limitOf(meas, gpu, cpu, gpuUse, coreUse) {
+  if (!(meas >= 1 / 60)) return null;
+  const shares = { gpu: gpu / meas, cpu: cpu / meas, capped: Math.max(0, meas - gpu - cpu) / meas };
+  const top = Object.keys(shares).reduce((a, k) => (shares[k] > shares[a] ? k : a), 'gpu');
+  return { kind: shares[top] >= 0.5 ? top : 'mixed', ...shares, gpuUse, coreUse };
+}
+// A session row: [game, start, end, hours, kWh, measuredH, gpuLimitedH, cpuLimitedH, avgGpuUse, avgTopCoreUse]
+export const sessLimit = s => (s.length >= 10 ? limitOf(s[5], s[6], s[7], s[8], s[9]) : null);
+export const LIMIT_WORDS = { gpu: 'Graphics card', cpu: 'Processor', capped: 'Frame cap or light load', mixed: 'Mixed' };
+// "Graphics card flat out 72% of the time, processor 10%, neither 18%. Average use: graphics card 91%, busiest core 64%."
+export function limitText(l) {
+  const p = x => Math.round(x * 100) + '%';
+  return 'Graphics card flat out ' + p(l.gpu) + ' of the time, processor ' + p(l.cpu) + ', neither ' + p(l.capped) +
+    '. Average use: graphics card ' + Math.round(l.gpuUse) + '%, busiest processor core ' + Math.round(l.coreUse) + '%.';
+}
+
 // One entry per game, played or installed: { name, hours, kwh, cost, sessions, last, source,
-// installed, playing, avgW, costPerHour }. Most played first; games not played yet come last.
+// installed, playing, avgW, costPerHour, limit }. Most played first; games not played yet come last.
 export function gameTotals(config, games) {
   const m = new Map();
   const get = name => {
-    if (!m.has(name)) m.set(name, { name, hours: 0, kwh: 0, cost: 0, sessions: 0, last: null, source: null });
+    if (!m.has(name)) m.set(name, { name, hours: 0, kwh: 0, cost: 0, sessions: 0, last: null, source: null, load: [0, 0, 0, 0, 0] });
     return m.get(name);
   };
   for (const g of games.installed) get(g.name).source = g.source;
@@ -341,10 +362,14 @@ export function gameTotals(config, games) {
     const t = get(s[0]);
     t.hours += s[3]; t.kwh += s[4]; t.cost += sessCost(config, s) || 0; t.sessions++;
     if (!t.last || s[2] > t.last) t.last = s[2];
+    if (s.length >= 10) { const l = t.load; l[0] += s[5]; l[1] += s[6]; l[2] += s[7]; l[3] += s[8] * s[5]; l[4] += s[9] * s[5]; }
   }
   const installed = new Set(games.installed.map(g => g.name)), playing = new Set(games.playing);
   const list = [...m.values()];
   for (const t of list) {
+    const [meas, gpu, cpu, gpuSum, coreSum] = t.load;
+    t.limit = limitOf(meas, gpu, cpu, meas > 0 ? gpuSum / meas : 0, meas > 0 ? coreSum / meas : 0);
+    delete t.load;
     t.installed = installed.has(t.name);
     t.playing = playing.has(t.name);
     t.avgW = t.hours > 0 ? t.kwh * 1000 / t.hours : null;
