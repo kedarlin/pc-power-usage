@@ -58,6 +58,23 @@ Check 'price on its start day' (Get-RateFor $prices '2027-04-01') 9
 Check 'price after its start day' (Get-RateFor $prices '2030-01-01') 9
 Check 'old price the day before a change' (Get-RateFor $prices '2027-03-31') 8
 
+# ---- time-of-use bands ----------------------------------------------------------------------
+
+$fromPage = '[{"from":"","rate":8,"bands":[{"from":22,"to":6,"rate":"5"},{"from":18,"to":22,"rate":12}]}]' | ConvertFrom-Json
+$tou = @(ConvertTo-PriceList $fromPage)
+Check 'bands are kept and sorted by start hour' (($tou[0].Bands | ForEach-Object { "$($_.From)-$($_.To)=$($_.Rate)" }) -join ' ') '18-22=12 22-6=5'
+Check 'a price without bands has none' @(@(ConvertTo-PriceList @(@{ From = ''; Rate = 8 }))[0].Bands).Count 0
+Check 'base rate without an hour' (Get-RateFor $tou '2027-01-01') 8
+Check 'band rate inside a band' (Get-RateFor $tou '2027-01-01' 19) 12
+Check 'band end hour is not in the band' (Get-RateFor $tou '2027-01-01' 22) 5
+Check 'a band can wrap past midnight' (Get-RateFor $tou '2027-01-01' 3) 5
+Check 'base rate outside every band' (Get-RateFor $tou '2027-01-01' 10) 8
+Check 'hour 0 in a band to 24' (Get-RateFor @(@{ From = ''; Rate = 8; Bands = @(@{ From = 20; To = 24; Rate = 3 }) }) '2027-01-01' 23) 3
+Check-Throws 'bands may not overlap' { ConvertTo-PriceList @(@{ From = ''; Rate = 8; Bands = @(@{ From = 18; To = 23; Rate = 1 }, @{ From = 22; To = 6; Rate = 2 }) }) } '*both cover the hour from 22:00*'
+Check-Throws 'a band needs some length' { ConvertTo-PriceList @(@{ From = ''; Rate = 8; Bands = @(@{ From = 5; To = 5; Rate = 1 }) }) } '*'
+Check-Throws 'band hours must be whole hours in range' { ConvertTo-PriceList @(@{ From = ''; Rate = 8; Bands = @(@{ From = 25; To = 2; Rate = 1 }) }) } '*'
+Check-Throws 'a band rate must be a number' { ConvertTo-PriceList @(@{ From = ''; Rate = 8; Bands = @(@{ From = 1; To = 2; Rate = 'x' }) }) } '*'
+
 # ---- PC parts -------------------------------------------------------------------------------
 
 # From the dashboard (lower-case keys, as JSON objects) and from config.json (as written).
@@ -103,6 +120,15 @@ Check 'cost uses each day''s price' $st.Cost 28
 # 10 days elapsed, 3 kWh -> 9 kWh over 30 days; the 6 kWh still to come at today's price (10)
 Check 'projected bill' $st.ProjCost 88
 Check 'no projection before 3 days' ($null -eq (Get-PeriodStatus $days $cfg (D '2026-11-02')).ProjCost) $true
+
+# Hour by hour: day 2026-11-05 has hourly rows; peak 18-22 costs 20, the rest 10.
+$cfgTou = @{ BillCycleStart = ''; BillCycleMonths = 1
+             Prices = @(@{ From = ''; Rate = 10; Bands = @(@{ From = 18; To = 22; Rate = 20 }) }) }
+$hours = @{ '2026-11-05 19' = 500.0; '2026-11-05 03' = 500.0 }   # Wh, as the logger keeps them
+$stTou = Get-PeriodStatus $days $cfgTou (D '2026-11-11') $hours
+# 1 Nov: 1 kWh at 10 = 10; 5 Nov: 0.5 at 20 + 0.5 at 10 + the 1 kWh not in hourly rows at 10 = 25
+Check 'peak hours cost the band rate' $stTou.Cost 35
+Check 'without hourly rows the base rate is used' (Get-PeriodStatus $days $cfgTou (D '2026-11-11')).Cost 30
 $cfg.Prices = @()
 Check 'no cost without a price' ($null -eq (Get-PeriodStatus $days $cfg (D '2026-11-11')).Cost) $true
 
@@ -118,6 +144,8 @@ Check 'no budget: no alert' @(Get-BudgetAlerts $st 0 'Rs ').Count 0
 $old = ConvertFrom-DailyCsv @('Date,OnHours,CpuKWh,GpuKWh,WallKWh', '2026-11-10,3.000,0.1000,0.2000,0.5000')
 Check 'old 5-column rows load' $old.Rows['2026-11-10'].WallWh 500
 Check 'old rows get zero idle' $old.Rows['2026-11-10'].IdleSec 0
+$eight = ConvertFrom-DailyCsv @('Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh', '2026-11-10,3,0.1,0.2,0.5,1,0.1,0.05')
+Check 'rows from before the awake columns load' "$($eight.Rows['2026-11-10'].MonitorWh) $($eight.Rows['2026-11-10'].AwakeSec) $($eight.Rows['2026-11-10'].AwakeWh)" '50 0 0'
 
 $bad = ConvertFrom-DailyCsv @('header', '2026-11-10,1,2', 'not-a-date,1,1,1,1', '2026-11-11,1,x,1,1', '')
 Check 'bad lines are reported, blank lines ignored' $bad.Bad.Count 3
@@ -125,10 +153,51 @@ Check 'bad lines are skipped' $bad.Rows.Count 0
 
 $d = New-DayRecord
 $d.OnSec = 7200; $d.CpuWh = 150; $d.GpuWh = 250; $d.WallWh = 600; $d.IdleSec = 1800; $d.IdleWh = 80; $d.MonitorWh = 40
+$d.AwakeSec = 900; $d.AwakeWh = 50
 $text = Format-DailyCsv @{ '2026-11-15' = $d }
-Check 'daily.csv format' ($text.Trim() -split "`r?`n")[1] '2026-11-15,2.000,0.1500,0.2500,0.6000,0.500,0.0800,0.0400'
+Check 'daily.csv header' ($text.Trim() -split "`r?`n")[0] 'Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh,AwakeHours,AwakeKWh'
+Check 'daily.csv format' ($text.Trim() -split "`r?`n")[1] '2026-11-15,2.000,0.1500,0.2500,0.6000,0.500,0.0800,0.0400,0.250,0.0500'
 $back = (ConvertFrom-DailyCsv ($text.Trim() -split "`r?`n")).Rows['2026-11-15']
-Check 'daily.csv round trip' "$($back.OnSec) $($back.WallWh) $($back.IdleSec) $($back.IdleWh) $($back.MonitorWh)" '7200 600 1800 80 40'
+Check 'daily.csv round trip' "$($back.OnSec) $($back.WallWh) $($back.IdleSec) $($back.IdleWh) $($back.MonitorWh) $($back.AwakeSec) $($back.AwakeWh)" '7200 600 1800 80 40 900 50'
+
+# ---- per-app power ---------------------------------------------------------------------------
+
+Check 'app name: commas and control characters become spaces' (ConvertTo-AppName "Game, The`tSequel") 'Game The Sequel'
+Check 'app name: empty is Unknown app' (ConvertTo-AppName '  ') 'Unknown app'
+Check 'app name: cut to 60 characters' (ConvertTo-AppName ('x' * 80)).Length 60
+$sp = Split-AppPower @{ 'Chrome' = 300; 'Game' = 100; 'Gone' = 0 } @{ 'Game' = 90; 'Chrome' = 10 } 40 100
+Check 'CPU watts shared by CPU time' $sp['Chrome'].Cpu 30
+Check 'and the rest to the other app' $sp['Game'].Cpu 10
+Check 'GPU watts shared by GPU use' $sp['Game'].Gpu 90
+Check 'an app with no use gets nothing' $sp.ContainsKey('Gone') $false
+Check 'all the watts are shared out' ($sp['Chrome'].Cpu + $sp['Chrome'].Gpu + $sp['Game'].Cpu + $sp['Game'].Gpu) 140
+Check 'no power above idle: nothing shared' (Split-AppPower @{ 'A' = 5 } @{} 0 0).Count 0
+Check 'no GPU use: the GPU part is not shared' (Split-AppPower @{ 'A' = 5 } @{} 10 50)['A'].Gpu 0
+$apps = @{}
+Add-AppEnergy $apps '2026-12-14' $sp 3600
+Add-AppEnergy $apps '2026-12-14' (Split-AppPower @{ 'Tiny' = 1 } @{} 0.36 0) 1
+Add-AppEnergy $apps '2026-12-15' $sp 36
+Check 'energy adds up in watt-hours' $apps['2026-12-14|Game'].GpuWh 90
+Check 'a day per key' $apps['2026-12-15|Chrome'].CpuWh 0.3
+$atext = Format-AppsCsv $apps '2026-12-15' '2026-12-01'
+Check 'apps.csv: small apps on past days fold into Other apps' (($atext.Trim() -split "`r?`n") -join '|') 'Date,App,CpuWh,GpuWh|2026-12-14,Chrome,30.00,10.00|2026-12-14,Game,10.00,90.00|2026-12-14,Other apps,0.00,0.00|2026-12-15,Chrome,0.30,0.10|2026-12-15,Game,0.10,0.90'
+Check 'apps.csv: old days dropped' ((Format-AppsCsv $apps '2026-12-15' '2026-12-15').Trim() -split "`r?`n").Count 3
+$aback = ConvertFrom-AppsCsv ($atext.Trim() -split "`r?`n")
+Check 'apps.csv round trip' $aback.Rows['2026-12-14|Game'].GpuWh 90
+Check 'apps.csv rejects a line with an extra comma' (ConvertFrom-AppsCsv @('h', '2026-12-14,A,B,1,2')).Bad.Count 1
+Check 'apps.csv rejects a bad date' (ConvertFrom-AppsCsv @('h', '2026-13-14,A,1,2')).Bad.Count 1
+
+# ---- graphics card busy while you're away ---------------------------------------------------
+
+Check 'a card at its idle draw is not busy' (Test-GpuAwake 12 10) $false
+Check 'below 40 W is never busy' (Test-GpuAwake 39 5) $false
+Check 'at 40 W over a low idle draw is busy' (Test-GpuAwake 40 8) $true
+Check 'a card that idles high needs 3 times its idle draw' (Test-GpuAwake 100 35) $false
+Check 'and is busy above that' (Test-GpuAwake 105 35) $true
+Check 'no floor yet: 40 W counts' (Test-GpuAwake 45 $null) $true
+$ga = Get-GpuAwakeAlert 142.6 15.4
+Check 'alert title' $ga.Title 'Graphics card busy while you''re away'
+Check 'alert text' $ga.Text 'It has drawn about 143 W for 15 minutes with no keyboard or mouse use. A game or app may still be running.'
 
 $hours = @{ '2026-11-15 09' = 120.5; '2026-11-15 23' = 10 }
 $htext = Format-HourlyCsv $hours

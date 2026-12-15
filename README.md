@@ -16,21 +16,24 @@ a live dashboard in its own window, or in your browser at **http://localhost:478
 
 - Runs quietly in the background from sign-in, in the Windows tray, with no admin rights.
   The scripts on their own need nothing beyond what ships with Windows.
-- A sidebar dashboard with five pages: **Overview**, **Bill & budget**, **Games**, **History**
-  and **Settings**, in four colour themes (or automatic light/dark).
+- A sidebar dashboard with six pages: **Overview**, **Bill & budget**, **Games**, **Apps**,
+  **History** and **Settings**, in four colour themes (or automatic light/dark).
 - Shows live watts, a 30-minute chart, per-day and hour-of-day totals.
 - A **History** view with a calendar of every day, month and year totals, and a button that
   turns a month or year into an Instagram-story image.
 - A **Games** page: games are found automatically from Steam, Epic, GOG, Xbox, Ubisoft and EA,
-  plus any folders you add. It shows the hours each game has been running, its sessions and the
-  electricity it used. Records stay after you delete a game.
+  plus any folders you add. It shows the hours each game has been running, its sessions, the
+  electricity it used, and whether the graphics card or the processor held it back. Records stay
+  after you delete a game.
+- An **Apps** page: which programs the power goes to, right now and per day, split into
+  processor and graphics card, so you can see whether a game or benchmark leans on one or the other.
 - Set your electricity price and the dashboard shows your **bill building up live** for your
   real billing period (monthly or every 2 months), with a projection for the whole period.
 - Helps you **save money**: shows what the PC costs while nobody's using it, and sends a
   Windows notification when the bill is heading over your budget.
 - Keeps everything in plain CSV files you can open in Excel. **Fully offline.**
 
-> It's an **estimate**. GPU power is measured by the NVIDIA driver; CPU and the rest of the
+> It's an **estimate**. GPU power is measured by the NVIDIA or AMD driver; CPU and the rest of the
 > system are modelled. For exact figures use a plug-in wall power meter, which is also
 > the best way to tune the settings below.
 
@@ -47,12 +50,15 @@ a live dashboard in its own window, or in your browser at **http://localhost:478
   and `config.json` (your settings and prices). It's outside the app and the git checkout, so
   updates can't touch it and it can't be committed or pushed by accident.
 - **No admin rights or drivers.** It reads Windows' own performance counters, the time since
-  your last keyboard/mouse input, and the NVIDIA driver's `nvidia-smi` tool. Nothing is
-  installed at system level.
+  your last keyboard/mouse input, and the graphics driver's own tools (NVIDIA's `nvidia-smi`,
+  or the AMD driver's `atiadlxx.dll` library). Nothing is installed at system level.
 - **Game tracking only looks at your games.** The logger reads the game lists the launchers keep
   on this PC (files and registry entries) and your games folders, then checks the names of
-  running programs against the programs of those games. It records nothing about any other
-  program.
+  running programs against the programs of those games.
+- **Per-app power stays on this PC too.** For the Apps page the logger reads how busy each
+  running program keeps the processor and graphics card (Windows' own counters, the same ones
+  Task Manager shows) and keeps the program names with their daily energy in `data\apps.csv`.
+  Turn it off in **Settings > Your PC** and nothing more is recorded.
 - **Only this PC can open the dashboard.** The logger refuses every request that doesn't come
   from this PC, and Windows Firewall blocks incoming connections to its port as well.
 - **Notifications are local too.** Budget alerts are ordinary Windows notifications, shown by
@@ -67,8 +73,8 @@ format and are never contacted.
 ## Requirements
 
 - Windows 10 or 11 with **Windows PowerShell 5.1** (built in)
-- An **NVIDIA GPU** for measured GPU power (optional: without `nvidia-smi` the GPU reads 0 W
-  and everything else still works)
+- An **NVIDIA or AMD graphics card** for measured GPU power (optional: without one the GPU reads
+  0 W and everything else still works). AMD support is new: see [AMD graphics cards](#amd-graphics-cards)
 
 ## Windows desktop app
 
@@ -99,11 +105,21 @@ Windows already has.
   monitoring in the Windows tray when you sign in. If `install.ps1` already starts the logger
   from the same folder at sign-in, that shortcut is carried over to the desktop app. A shortcut
   for another copy is left alone.
-- **Closing the window keeps monitoring** in the Windows tray. Click the tray icon to reopen the
-  dashboard.
+- **When I close the window** (in **Settings > App**, and in the tray icon's menu) decides what
+  closing the window does:
+
+  | Choice | Closing the window | **Exit** in the tray menu |
+  |---|---|---|
+  | **Go to the tray, and keep tracking after Exit** | goes to the tray | closes the app; tracking carries on in the background until you sign out or shut down. The tray menu also has **Stop tracking and exit** |
+  | **Go to the tray, and stop tracking on Exit** (default) | goes to the tray | stops tracking and closes the app |
+  | **Quit and stop tracking** | stops tracking and closes the app | stops tracking and closes the app |
+
+  Click the tray icon to reopen the dashboard. Opening the app while tracking still runs in
+  the background picks it up again. Stopping always saves your totals first. The choice is kept
+  in `app.json` in the same folder as your settings.
 - **Right-click the tray icon** to see what the PC is drawing right now (wall, CPU and GPU
-  watts, updated while the menu is open), or to stop: **Exit and stop tracking** saves your
-  totals first. Turn off **Launch at sign-in** to keep it stopped the next time you sign in.
+  watts, updated while the menu is open), to change the choice above, or to exit. Turn off
+  **Launch at sign-in** to keep it stopped the next time you sign in.
 - **It stays offline.** The window only opens the dashboard on this PC, and the WebView2
   SmartScreen check, which would send page addresses to Microsoft, is turned off.
 
@@ -170,6 +186,9 @@ result.
   rate of the **highest slab** your home reaches. The PC's units come on top of everything
   else in the house, so that's the rate they're actually charged at. Leave out fixed charges,
   which you'd pay anyway.
+- **Prices by time of day** (optional), for time-of-use tariffs that charge more at peak hours
+  or less at night: add the hours and their price, e.g. 18:00 to 22:00 at 12. Hours you don't
+  list cost the normal price. A band can run past midnight (22:00 to 06:00).
 - **Bill period:** the start date of any bill (e.g. the last meter-reading date) and whether
   you're billed every month or every 2 months. Leave the date empty for calendar months.
 - **Budget** per bill period (see [Budget alerts](#budget-alerts)).
@@ -184,6 +203,13 @@ spent while idle. The history table gives one row per bill period.
 **Price changes don't rewrite history.** When your tariff changes, add the new price from the
 date it starts: each day is costed at the price that applied on that day. The first price
 also covers any days logged before it.
+
+**With prices by time of day,** each hour is costed at its own price, using the hourly totals
+the dashboard gets for the last 70 days (enough for the current bill period); older periods
+in the history table use the normal price. A game session is costed at the price of the hour
+it started in. "Right now" on the Bill page shows the price for the current
+hour and when it changes next. The projection prices the rest of the period at the average
+you've paid so far, since that reflects when you use the PC.
 
 A start day that a month doesn't have (e.g. the 31st) falls on the last day of that month.
 Days are counted from midnight, so a period can be off from your meter reading by a few
@@ -211,6 +237,19 @@ leaving it on overnight.
 
 Watching a video or a download without touching anything also counts as idle, so read it as
 "time nobody was at the keyboard", not "time wasted".
+
+**Time away from the PC** on the Bill page puts it in plain sentences: how long the PC sat
+idle this period and what that cost, and Windows' own "sleep after" setting (read from the
+active power plan, plugged in). If Windows is set to never sleep, or to sleep after more than
+an hour, it shows roughly how much a shorter sleep time would have saved. That's an upper
+bound: the first minutes of each idle stretch before sleep would still be spent.
+
+**Graphics card busy while you're away.** When nobody's at the PC, a graphics card should drop
+to its own idle draw. If it keeps drawing at least 40 W, and at least 3 times the lowest
+reading it has given, something is still running on it: a game left open in a menu, a render,
+a miner. The dashboard shows it live and adds it up per period. After 15 minutes of it, a
+Windows notification says so, once per time away (turn it off in **Settings > Your PC >
+Tracking**). This needs a GPU the logger can read (NVIDIA or AMD).
 
 ### The monitor
 
@@ -305,6 +344,44 @@ How it decides what counts:
 Sessions are kept in `data\game-sessions.csv`, saved every 30 s like everything else. Play time
 before you set this up can't be recovered: Windows doesn't record how long programs ran.
 
+### What held a game back
+
+Each session, and each game overall, shows what set the pace while it ran (**Held back by** on
+the Games page; hover it for the figures). At every reading while a game runs, the logger looks
+at how busy the graphics card is (from the NVIDIA or AMD driver, in the same call as its power) and
+how busy the **busiest processor core** is:
+
+| Reading | Counts as |
+|---|---|
+| graphics card at 95% or more | **Graphics card**: it's flat out, so a faster card would give more frames |
+| else one core at 75% or more | **Processor**: games lean on one main thread, so one busy core holds them back even when the total CPU figure looks low. (Windows moves a busy thread between cores, so even a flat-out thread reads 77-100% per reading, hence 75%) |
+| neither | **Frame cap or light load**: a frame-rate cap, V-Sync, or a game that doesn't push the PC |
+
+The one that held for at least half the time is shown, or **Mixed**. It's a rough hint for
+people who tune or benchmark their games, not a measurement of frame times, and it needs an
+NVIDIA or AMD card. Sessions recorded before this was added show no verdict.
+
+## Apps: power per program
+
+The **Apps** page shows which programs the power goes to: the busiest ones right now, and each
+app's energy and cost for today, the last 7 days or the bill period.
+
+- **How it's shared out.** Every reading, the power above idle is split between the programs
+  that caused it: the processor's share by each program's CPU time, the graphics card's share by
+  each program's use of the graphics card (its busiest engine, as in Task Manager). Processes
+  are grouped by the description in their program file ("Google Chrome"), or by name.
+- **The base draw isn't anyone's.** The processor and graphics card at idle, the other parts,
+  the monitor and the power supply's loss on those are what the PC uses just being on. The
+  page shows it as its own slice, so apps add up to less than the PC's total.
+- **Processor or graphics card.** Each app is marked *Mostly processor*, *Mostly graphics card*
+  or *Both* (70 % or more of its energy on one side). For a game, *Mostly processor* can mean
+  the processor is what holds it back.
+- **Cost** is each app's energy at that day's average price, so it follows your time-of-day
+  prices too.
+- It's an estimate on top of an estimate: the split is as good as the CPU and GPU figures it
+  shares out. On past days, apps that used under half a watt-hour are added up as *Other apps*,
+  so the file stays small; a year of it is kept.
+
 ## Settings
 
 Your settings live in `%LocalAppData%\PC Power Usage\config.json` (paste that into File Explorer's
@@ -323,12 +400,14 @@ falls back to its default.
 | `SampleSeconds` | `5` | how often to take a reading (1-60) |
 | `Port` | `47800` | dashboard port (needs a restart: run `uninstall.ps1` then `install.ps1`) |
 | `Currency` | `""` | shown before amounts, e.g. `"Rs "` |
-| `Prices` | `[]` | price history, e.g. `[{ "From": "", "Rate": 8 }, { "From": "2027-04-01", "Rate": 9 }]` |
+| `Prices` | `[]` | price history, e.g. `[{ "From": "", "Rate": 8 }, { "From": "2027-04-01", "Rate": 9 }]`. A price can have `"Bands": [{ "From": 18, "To": 22, "Rate": 12 }]`: hours `From` (0-23) up to `To` (1-24, at or before `From` wraps past midnight) at their own price, at most 12, not overlapping |
 | `BillCycleStart` | `""` | start date (`yyyy-MM-dd`) of any bill period; empty = calendar months |
 | `BillCycleMonths` | `1` | `1` for monthly bills, `2` for bills every two months |
 | `Budget` | `0` | budget per bill period for notifications; `0` = off |
 | `Co2KgPerKWh` | `0` | grid emission factor; `0` hides CO₂ |
 | `Theme` | `"auto"` | `auto` (light by day, dark when Windows is dark), `sand`, `sage` or `midnight` |
+| `GpuAwakeAlert` | `true` | a notification when the graphics card stays busy for 15 minutes while you're away |
+| `TrackApps` | `true` | share the power out between programs for the **Apps** page (`data\apps.csv`) |
 | `GameLaunchers` | all six | launchers to read games from: `steam`, `epic`, `gog`, `xbox`, `ubisoft`, `ea`; `[]` = none |
 | `GamesFolders` | `[]` | extra folders your games are installed in, one subfolder per game. See [Games](#games-play-time-per-game) |
 | `GamesIgnored` | `[]` | game names that are not tracked |
@@ -372,12 +451,33 @@ While HWiNFO is open you can also check your max: run something that loads every
 
 - **NVIDIA:** nothing to do, it's measured. Check by running `nvidia-smi` in a terminal:
   it should show a power reading.
-- **AMD / Intel GPU:** not measured yet, so it reads 0 W. As a rough workaround, add your
+- **AMD:** measured through the Radeon driver, nothing to do. See below: this is new.
+- **Intel Arc GPU:** not measured yet, so it reads 0 W. As a rough workaround, add your
   GPU as a part on **Settings > Your PC** with its typical draw: idle is around 10-30 W for most
   desktop cards. HWiNFO
   shows the real value as **GPU Power** / **Total Board Power**. This is a fixed guess and
   won't follow gaming load.
 - **Integrated graphics only:** already included in the CPU's power, nothing to add.
+
+#### AMD graphics cards
+
+The logger reads AMD cards through the AMD driver's own library (`atiadlxx.dll`, installed with
+every Radeon driver), the same figures AMD Software's performance overlay shows: the card's power
+and how busy it is. Integrated Radeon graphics (in many Ryzen processors) is skipped, because its
+power is part of the processor's, which is already estimated. With both an NVIDIA and an AMD
+card, both are added up.
+
+**This is new and hasn't been tried on many AMD cards yet.** `data\logger.log` says what was
+found when the logger starts, for example:
+
+```
+AMD graphics: AMD Radeon RX 7800 XT: reading power, now 18 W, 2% busy
+```
+
+If your card isn't found, reads 0 W, or the figure is far from what AMD Software or HWiNFO
+shows, please [open an issue](https://github.com/kedarlin/pc-power-usage/issues/new/choose) with
+those log lines, your card and your driver version. Older cards and drivers (before the
+Radeon RX 5000 series, roughly) may not report power this way.
 
 ### 3. Rest of the system: `Parts` and `OtherWatts`
 
@@ -427,8 +527,14 @@ couple of points worse than its rating.
 ### Checking it against reality
 
 The most reliable way to tune is a **plug-in wall power meter** (cheap, available almost
-anywhere). Plug the PC into it, then compare its reading with the dashboard's **Wall**
-figure, once while idle and once under load:
+anywhere). **Settings > Your PC > Check against a wall meter** does the maths for you: plug only
+the PC into the meter (not the monitor), type the meter's watts once while idle and once while a
+test loads every CPU core, and it works out **CPU power at full load** and **Everything else**.
+Each step pairs the meter's number with the app's next three readings, so keep it running for
+about 15 seconds. **Use these figures** fills them in; **Save** keeps them.
+
+To tune by hand instead, compare the meter with the dashboard's **Wall** figure, once while idle
+and once under load:
 
 - Both readings off by about the same number of watts: adjust **Everything else** (`OtherWatts`).
 - Idle matches but load is off: adjust `CpuMaxWatts`.
@@ -443,7 +549,7 @@ Every `SampleSeconds`:
 
 | Part | Where it comes from |
 |---|---|
-| GPU | measured: board power from the NVIDIA driver (`nvidia-smi`), summed over all NVIDIA GPUs |
+| GPU | measured: board power from the NVIDIA driver (`nvidia-smi`) and the AMD driver (`atiadlxx.dll`), summed over every card read; integrated graphics is left to the CPU figure |
 | CPU | **estimated**: `idle + (max - idle) x CPU usage %`. Reading real CPU package power needs a kernel driver, which this tool deliberately avoids |
 | Rest of system | fixed: `OtherWatts` plus every part in `Parts` |
 | Monitor | `MonitorWatts` while you're at the PC, 0 while idle |
@@ -455,7 +561,8 @@ asleep isn't counted.
 ## Your data
 
 Everything stays on your PC in `%LocalAppData%\PC Power Usage\`: your settings in `config.json`,
-and your history in `data\`. It's kept apart from the app, so updating, reinstalling or deleting
+and your history in `data\`. The desktop app adds `app.json` (what closing its window does) and
+`WebView2\` (its window's browser profile). It's kept apart from the app, so updating, reinstalling or deleting
 the app or this checkout never touches it.
 
 **Moving from an older version:** older versions kept `config.json` and `data\` next to the
@@ -468,14 +575,15 @@ The folder holds:
 
 | File | What it is |
 |---|---|
-| `data\daily.csv` | one row per day: `Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh` |
+| `data\daily.csv` | one row per day: `Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh,AwakeHours,AwakeKWh` (awake: idle with the graphics card busy, part of idle) |
 | `data\hourly.csv` | one row per hour the PC was on: `Date,Hour,WallKWh` (for the hour-of-day chart) |
-| `data\game-sessions.csv` | one row per game session: `Game,Start,End,Hours,WallKWh` (only once a game has been played) |
+| `data\game-sessions.csv` | one row per game session: `Game,Start,End,Hours,WallKWh,MeasuredHours,GpuLimitedHours,CpuLimitedHours,AvgGpuUse,AvgTopCoreUse` (only once a game has been played; see [What held a game back](#what-held-a-game-back). Older rows with only the first five columns still load) |
+| `data\apps.csv` | energy per app per day: `Date,App,CpuWh,GpuWh` (watt-hours at the wall, above idle; kept for 400 days) |
 | `data\alerts.txt` | budget alerts already sent, so they aren't repeated |
 | `data\logger.log` | start/stop and error messages; at 1 MB it's moved to `logger.old.log` |
 
 The CSV files are saved every 30 s, so if the PC loses power or is shut down at most the
-last 30 seconds are lost. Older `daily.csv` files with only the first five columns still load.
+last 30 seconds are lost. Older `daily.csv` files with fewer columns still load; the missing ones count as 0.
 
 - **Safe saving:** each save writes a `.tmp` file first and then swaps it in, so a crash
   can't leave a half-written CSV. If a save is interrupted between the two steps, the next
@@ -514,8 +622,8 @@ so nothing is fetched from the internet.
 | File | What it is |
 |---|---|
 | `index.html`, `style.css` | the page shell and all styling, including the four themes |
-| `app.js` | the sidebar, page routing (`#overview`, `#bill`, `#games`, `#history`, `#settings`) and the refresh loop |
-| `overview.js`, `bill.js`, `games.js`, `history.js`, `settings.js` | one file per page |
+| `app.js` | the sidebar, page routing (`#overview`, `#bill`, `#games`, `#apps`, `#history`, `#settings`) and the refresh loop |
+| `overview.js`, `bill.js`, `games.js`, `apps.js`, `history.js`, `settings.js` | one file per page (the Apps page fetches `/api/apps` itself, while it's open) |
 | `ui.js` | shared pieces: cards, rows, charts, tooltips and saving settings |
 | `lib.js` | all the logic with no screen code (prices, bill periods, totals, history, per-game totals); this is what the Node tests run |
 
@@ -531,7 +639,7 @@ page, `config.json` and the logger never disagree.
 - **One thread, one loop:** waits up to 250 ms for a dashboard request, then takes a sample
   or saves if one is due. No background jobs or runspaces.
 - **Sampling:** CPU usage comes from the `% Processor Utility` performance counter (the same
-  figure Task Manager shows), and GPU power from `nvidia-smi`. A gap of more than
+  figure Task Manager shows), and GPU power from `nvidia-smi` and the AMD driver. A gap of more than
   4 x `SampleSeconds` between samples is treated as sleep and not billed.
 - **Idle detection:** Windows' `GetLastInputInfo` gives the time since the last keyboard or
   mouse input in your session. It's a small piece of C# compiled once at startup with
@@ -615,7 +723,7 @@ Things to keep in mind:
 ### Ideas for contributions
 
 - Measured CPU power where it's available without a kernel driver
-- AMD / Intel GPU support
+- Intel GPU support, and reports from AMD card owners (see [AMD graphics cards](#amd-graphics-cards))
 - CSV / PDF export of a bill period from the dashboard
 
 ## Contributing

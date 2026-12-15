@@ -3,11 +3,12 @@
 // their button. Every open dashboard tab updates straight away.
 import { html, useState, useEffect } from './vendor/preact-htm.js';
 import { PageTop, Card, saveSettings } from './ui.js';
-import { dateKey, parseKey, fmtDay, fmtW, SOURCE_NAMES, plural } from './lib.js';
+import { dateKey, parseKey, fmtDay, fmtW, fmtHour, inBand, calibrate, SOURCE_NAMES, plural } from './lib.js';
 
 // The desktop app shows the dashboard in WebView2, which gives the page this message channel to
 // the app. In a normal browser it's missing, and so is the App tab.
 const desktop = window.chrome && window.chrome.webview;
+const GPU_DRIVERS = { nvidia: 'NVIDIA', amd: 'AMD', 'nvidia+amd': 'NVIDIA and AMD' };
 
 const TABS = [
   { id: 'look', name: 'Look' },
@@ -67,9 +68,12 @@ function Appearance({ config, refresh }) {
   <//>`;
 }
 
+// "18:00-22:00 Rs 12, other hours Rs 8", for screen readers.
+const bandSummary = (p, cur) => (p.bands || []).map(b => fmtHour(b.from) + ' to ' + fmtHour(b.to) + ' ' + cur + b.rate).concat('other hours ' + cur + p.rate).join(', ');
+
 // The bill form keeps its own draft; it follows changes made elsewhere until you start editing.
 const draftOf = c => ({
-  currency: c.currency, prices: c.prices.map(p => ({ ...p })), billCycleMonths: String(c.billCycleMonths), billCycleStart: c.billCycleStart,
+  currency: c.currency, prices: c.prices.map(p => ({ ...p, bands: (p.bands || []).map(b => ({ ...b })) })), billCycleMonths: String(c.billCycleMonths), billCycleStart: c.billCycleStart,
   budget: c.budget > 0 ? String(c.budget) : '', co2KgPerKWh: c.co2KgPerKWh > 0 ? String(c.co2KgPerKWh) : '',
 });
 
@@ -78,27 +82,53 @@ function BillSettings({ config, refresh }) {
   const [dirty, setDirty] = useState(false);
   const [newRate, setNewRate] = useState('');
   const [newFrom, setNewFrom] = useState(dateKey(new Date()));
+  const [band, setBand] = useState({ from: '18', to: '22', rate: '' });
   const [err, setErr] = useState('');
   const [st, save] = useSave(refresh);
   const key = JSON.stringify(draftOf(config));
   useEffect(() => { if (!dirty) setDraft(draftOf(config)); }, [key]);
   const set = (k, v) => { setDraft({ ...draft, [k]: v }); setDirty(true); };
 
-  // Adds the typed price; the first price covers every day, so it needs no date.
+  // Adds the typed price; the first price covers every day, so it needs no date. A new price
+  // keeps the newest one's times of day, which usually stay when a tariff's prices change.
   const addPrice = () => {
     const rate = parseFloat(newRate);
     if (!(rate >= 0) || !isFinite(rate)) { setErr('Enter the price per kWh as a number, e.g. 8 or 7.5.'); return null; }
     const from = draft.prices.length ? newFrom : '';
     if (draft.prices.length && !from) { setErr('Pick the date the new price applies from.'); return null; }
-    const prices = [...draft.prices.filter(p => p.from !== from), { from, rate }].sort((a, b) => a.from.localeCompare(b.from));
+    const last = draft.prices[draft.prices.length - 1];
+    const bands = last ? (last.bands || []).map(b => ({ ...b })) : [];
+    const prices = [...draft.prices.filter(p => p.from !== from), { from, rate, bands }].sort((a, b) => a.from.localeCompare(b.from));
     setDraft({ ...draft, prices }); setDirty(true); setNewRate(''); setErr('');
     return prices;
   };
+
+  // Time-of-use prices: hours of the day with their own price, on the newest price.
+  const newest = draft.prices[draft.prices.length - 1];
+  const bands = newest ? newest.bands || [] : [];
+  const withBands = (prices, list) => prices.map((p, i) => i === prices.length - 1 ? { ...p, bands: list } : p);
+  const addBand = (prices = draft.prices) => {
+    const cur = prices[prices.length - 1].bands || [];
+    const b = { from: +band.from, to: +band.to, rate: parseFloat(band.rate) };
+    if (!(b.rate >= 0) || !isFinite(b.rate)) { setErr('Enter the price for those hours as a number, e.g. 12.'); return null; }
+    if (b.from === b.to % 24) { setErr('Pick an end time different from the start time.'); return null; }
+    if (cur.length >= 12) { setErr('That is the most times of day a price can have (12).'); return null; }
+    for (let h = 0; h < 24; h++) {
+      if (inBand(b, h) && cur.some(x => inBand(x, h))) { setErr('The hour from ' + fmtHour(h) + ' already has its own price. Remove it first, or pick other hours.'); return null; }
+    }
+    const next = withBands(prices, [...cur, b].sort((x, y) => x.from - y.from));
+    setDraft({ ...draft, prices: next }); setDirty(true); setBand({ ...band, rate: '' }); setErr('');
+    return next;
+  };
+  const removeBand = i => set('prices', withBands(draft.prices, bands.filter((_, j) => j !== i)));
+
   const submit = async e => {
     e.preventDefault();
-    // A price typed but not added yet counts, so "type a price, press Save" just works.
+    // A price (or a time-of-day price) typed but not added yet counts, so "type it, press Save"
+    // just works.
     let prices = draft.prices;
     if (newRate.trim() !== '') { prices = addPrice(); if (!prices) return; }
+    if (band.rate.trim() !== '' && prices.length) { prices = addBand(prices); if (!prices) return; }
     const ok = await save({
       currency: draft.currency, prices, billCycleMonths: Number(draft.billCycleMonths), billCycleStart: draft.billCycleStart,
       // Empty boxes mean "off".
@@ -119,7 +149,8 @@ function BillSettings({ config, refresh }) {
       ${draft.prices.length ? html`<div class="table-wrap"><table>
         <tr><th>Applies from</th><th>Price per kWh</th><th></th></tr>
         ${draft.prices.map((p, i) => html`<tr>
-          <td>${p.from ? fmtDay(parseKey(p.from)) + ' ' + p.from.slice(0, 4) : 'the start'}</td><td>${draft.currency + p.rate}</td>
+          <td>${p.from ? fmtDay(parseKey(p.from)) + ' ' + p.from.slice(0, 4) : 'the start'}</td>
+          <td>${draft.currency + p.rate}${p.bands && p.bands.length ? html`<span class="note"> · ${p.bands.map(b => fmtHour(b.from) + '–' + fmtHour(b.to) + ' ' + draft.currency + b.rate).join(', ')}</span>` : ''}</td>
           <td><button type="button" class="ghost" onClick=${() => set('prices', draft.prices.filter((_, j) => j !== i))}>Remove</button></td></tr>`)}
       </table></div>` : html`<p class="note">No price set yet.</p>`}
       <div class="form-row">
@@ -129,6 +160,35 @@ function BillSettings({ config, refresh }) {
           <input type="date" value=${newFrom} onInput=${e => setNewFrom(e.target.value)} /></label>`}
         <button type="button" onClick=${addPrice}>Add price</button>
       </div>
+
+      ${newest && html`
+        <div class="section-title">Prices by time of day <span class="note">(optional)</span></div>
+        <p class="help">If your tariff costs more at peak hours or less at night (time-of-use), add those hours and
+          their price. Hours you don't list cost ${draft.currency + newest.rate} per kWh. They apply to the newest price${newest.from ? ', from ' + fmtDay(parseKey(newest.from)) + ' ' + newest.from.slice(0, 4) : ''}.</p>
+        <div class="band-strip" role="img" aria-label=${bandSummary(newest, draft.currency)}>
+          ${Array.from({ length: 24 }, (_, h) => {
+            const b = bands.find(x => inBand(x, h)), r = b ? b.rate : newest.rate;
+            return html`<i class=${r > newest.rate ? 'hi' : r < newest.rate ? 'lo' : ''} title=${fmtHour(h) + '–' + fmtHour(h + 1) + ': ' + draft.currency + r + ' per kWh'}></i>`;
+          })}
+        </div>
+        <div class="band-axis" aria-hidden="true"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span></div>
+        ${bands.length > 0 && html`<div class="list parts">
+          ${bands.map((b, i) => html`<div class="li">
+            <span class="grow">${fmtHour(b.from)} – ${b.to === 24 ? '24:00' : fmtHour(b.to)}${b.to <= b.from ? ' (next day)' : ''}</span>
+            <span class="watts">${draft.currency + b.rate} per kWh</span>
+            <button type="button" class="ghost" onClick=${() => removeBand(i)}>Remove</button></div>`)}
+        </div>`}
+        <div class="form-row">
+          <label class="field" style="flex:0 1 110px">From
+            <select value=${band.from} onChange=${e => setBand({ ...band, from: e.target.value })}>
+              ${Array.from({ length: 24 }, (_, h) => html`<option value=${String(h)}>${fmtHour(h)}</option>`)}</select></label>
+          <label class="field" style="flex:0 1 110px">Until
+            <select value=${band.to} onChange=${e => setBand({ ...band, to: e.target.value })}>
+              ${Array.from({ length: 24 }, (_, i) => i + 1).map(h => html`<option value=${String(h)}>${h === 24 ? '24:00' : fmtHour(h)}</option>`)}</select></label>
+          <label class="field">Price per kWh for those hours
+            <input type="number" min="0" step="any" inputmode="decimal" placeholder="e.g. 12" value=${band.rate} onInput=${e => setBand({ ...band, rate: e.target.value })} /></label>
+          <button type="button" onClick=${() => addBand()}>Add hours</button>
+        </div>`}
 
       <div class="section-title">Bill period</div>
       <div class="form-row">
@@ -332,8 +392,9 @@ function PcSettings({ data, refresh }) {
 
       <div class="section-title">Graphics card (GPU)</div>
       <p class="help">${now && now.gpuOk
-        ? html`Measured by the NVIDIA driver, so there's nothing to set. Right now: <b>${fmtW(now.gpuW)}</b>.`
-        : 'No NVIDIA graphics card was found, so the GPU counts as 0 W. Other graphics cards can’t be read yet: to count one, add it as a part below with its typical power.'}</p>
+        ? html`Measured by the ${GPU_DRIVERS[now.gpuSource] || 'graphics'} driver, so there's nothing to set. Right now: <b>${fmtW(now.gpuW)}</b>.
+            ${(now.gpuSource || '').includes('amd') && ' Reading AMD cards is new: if the figure looks wrong next to a power meter or AMD’s own software, please report it on the project’s GitHub page.'}`
+        : 'No NVIDIA or AMD graphics card could be read, so the GPU counts as 0 W. Intel graphics can’t be read yet: to count a card, add it as a part below with its typical power.'}</p>
 
       <div class="section-title">Parts and accessories</div>
       <p class="help">Things the PC powers, inside the case or over USB. Fill in the ones you want counted; an empty box
@@ -379,6 +440,20 @@ function PcSettings({ data, refresh }) {
       <p class="help">${config.idleTimerOk
         ? 'The PC counts as idle after that long without keyboard or mouse input.'
         : 'Idle detection isn’t available on this PC, so the PC never counts as idle.'}</p>
+      ${config.idleTimerOk && html`<div class="list"><div class="li">
+        <div class="grow"><b>Graphics card busy while you're away</b>
+          <div class="note">A Windows notification when the graphics card keeps working for 15 minutes while the PC is idle, such as a game left open. Saves at once.</div></div>
+        <${Switch} on=${config.gpuAwakeAlert} label="Graphics card busy while you're away" disabled=${st.busy}
+          onChange=${on => save({ gpuAwakeAlert: on })} />
+      </div></div>`}
+      <div class="list"><div class="li">
+        <div class="grow"><b>Power per app</b>
+          <div class="note">Shares the power above idle between the programs using the processor and graphics card, for the Apps page. App names stay on this PC. Saves at once.</div></div>
+        <${Switch} on=${config.trackApps} label="Power per app" disabled=${st.busy}
+          onChange=${on => save({ trackApps: on })} />
+      </div></div>
+
+      <${Calibration} data=${data} draft=${draft} apply=${r => { setDraft({ ...draft, cpuMaxWatts: String(r.cpuMaxWatts), otherWatts: String(r.otherWatts) }); setDirty(true); }} />
 
       ${totals && html`<div class="rows">
         <div class="r"><span>Parts and everything else</span><b>${fmtW(totals.rest)}</b></div>
@@ -397,8 +472,70 @@ function PcSettings({ data, refresh }) {
   <//>`;
 }
 
+// Wall meter check: two readings (idle, then CPU busy), each paired with the app's own reading at
+// that moment, tune CPU full load and "Everything else". The result fills the form; Save keeps it.
+function Calibration({ data, draft, apply }) {
+  const [meter, setMeter] = useState({ idle: '', busy: '' });
+  const [taken, setTaken] = useState({ idle: null, busy: null });
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState('');
+  // The GPU's watts jump around from one reading to the next, so a step averages the next three
+  // fresh readings (/api/now) rather than trusting the one on screen, which may be seconds old.
+  const record = async step => {
+    const wall = Number(meter[step]);
+    if (!(wall > 0) || wall > 3000) { setErr('Type the watts the meter shows, e.g. 95.'); return; }
+    setErr(''); setBusy(step);
+    try {
+      const got = [];
+      let last = 0;
+      for (let tries = 0; got.length < 3 && tries < 40; tries++) {
+        const r = await fetch('/api/now', { cache: 'no-store' });
+        const n = r.ok ? await r.json() : null;
+        if (n && n.t !== last) { got.push(n); last = n.t; }
+        if (got.length < 3) await new Promise(res => setTimeout(res, 500));
+      }
+      if (got.length < 3) throw new Error('No new readings from the logger. Is it running?');
+      const avg = k => got.reduce((a, n) => a + n[k], 0) / got.length;
+      // The app's estimate for the PC alone: the monitor isn't on the meter.
+      setTaken(t => ({ ...t, [step]: { wall, cpuUtil: avg('cpuUtil'), gpuW: avg('gpuW'), appW: avg('wallW') - avg('monW') } }));
+    } catch (e) { setErr(e.message); }
+    setBusy('');
+  };
+  const cfg = {
+    psuEfficiency: Number(draft.psuPercent) / 100, cpuIdleWatts: Number(draft.cpuIdleWatts),
+    parts: draft.parts.filter(p => p.watts.trim() !== '').map(p => ({ watts: Number(p.watts) || 0 })),
+  };
+  const result = taken.idle && taken.busy ? calibrate(cfg, taken.idle, taken.busy) : null;
+  // A plain function, not a component: a component made here would remount (and drop focus) on every key.
+  const step = (id, n, title, hint) => html`<div class="li">
+    <div class="grow"><b>${n}. ${title}</b><div class="note">${hint}</div>
+      ${taken[id] && html`<div class="note">Recorded: meter ${fmtW(taken[id].wall)}, app ${fmtW(taken[id].appW)}, CPU ${Math.round(taken[id].cpuUtil)}% busy</div>`}</div>
+    <label class="watts"><input type="number" min="1" max="3000" step="any" inputmode="decimal" aria-label=${'Meter reading, ' + title}
+      value=${meter[id]} onInput=${e => setMeter({ ...meter, [id]: e.target.value })} /> W</label>
+    <button type="button" disabled=${!!busy} onClick=${() => record(id)}>${busy === id ? 'Recording…' : taken[id] ? 'Record again' : 'Record'}</button>
+  </div>`;
+
+  return html`<div class="section-title">Check against a wall meter</div>
+    <p class="help">Have a plug-in power meter? Plug only the PC into it (not the monitor), then record two readings. Each one
+      pairs the meter's watts with the app's next three readings, so keep the step running for about 15 seconds.</p>
+    <div class="list parts calib">
+      ${step('idle', 1, 'Idle', 'Close heavy apps and wait a minute, then type the meter’s watts.')}
+      ${step('busy', 2, 'CPU busy', 'Run a test that loads every core (Cinebench, say) and type the meter’s watts while it runs.')}
+    </div>
+    ${result && (result.error
+      ? html`<p class="error" role="alert">${result.error}</p>`
+      : html`<div class="rows">
+          <div class="r"><span>CPU power at full load</span><b>${fmtW(Number(draft.cpuMaxWatts))} → ${fmtW(result.cpuMaxWatts)}</b></div>
+          <div class="r"><span>Everything else</span><b>${fmtW(Number(draft.otherWatts))} → ${fmtW(result.otherWatts)}</b></div>
+          ${result.partsTooHigh && html`<p class="note">The parts you listed add up to more than the meter allows, so Everything else is 0 W. Some part figures are probably too high.</p>`}
+          <div class="actions"><button type="button" onClick=${() => apply(result)}>Use these figures</button></div>
+        </div>`)}
+    <p class="error" role="alert">${err}</p>`;
+}
+
 // ---------- App (desktop app only) ----------
-// The app answers every message with its state: { type: 'app', version, startAtSignIn, checking, error }.
+// The app answers every message with its state:
+// { type: 'app', version, startAtSignIn, closeAction, checking, error }.
 function useDesktopApp() {
   const [app, setApp] = useState(null);
   useEffect(() => {
@@ -413,6 +550,16 @@ function useDesktopApp() {
   return app;
 }
 
+// What closing the window does. Same ids as CloseActions in desktop\Program.cs.
+const CLOSE_ACTIONS = [
+  { id: 'background', name: 'Go to the tray, and keep tracking after Exit',
+    note: 'Exit in the tray menu closes the app, but tracking carries on in the background until you sign out or shut down. To stop it, choose Stop tracking and exit in the same menu.' },
+  { id: 'tray', name: 'Go to the tray, and stop tracking on Exit',
+    note: 'Exit in the tray menu stops tracking too. Nothing runs until you open the app again.' },
+  { id: 'quit', name: 'Quit and stop tracking',
+    note: 'Closing the window stops tracking and closes the app, so it never stays in the tray.' },
+];
+
 function AppSettings({ app }) {
   if (!app) return html`<${Card} icon="home" title="Desktop app"><div class="empty">Loading…</div><//>`;
   return html`<${Card} icon="home" title="Desktop app" sub=${'Version ' + app.version} class="mb">
@@ -424,14 +571,30 @@ function AppSettings({ app }) {
           onChange=${on => desktop.postMessage({ type: 'setStartAtSignIn', on })} />
       </div>
       <div class="li">
+        <div class="grow"><b>When I close the window</b>
+          <div class="note">Also in the tray icon's menu.</div>
+          <div class="choices" role="radiogroup" aria-label="When I close the window">
+            ${CLOSE_ACTIONS.map(a => html`<label class="choice">
+              <input type="radio" name="close-action" checked=${app.closeAction === a.id}
+                onChange=${() => desktop.postMessage({ type: 'setCloseAction', value: a.id })} />
+              <span><b>${a.name}</b>${a.id === 'tray' && html` <span class="muted">(default)</span>`}<span class="note">${a.note}</span></span>
+            </label>`)}
+          </div></div>
+      </div>
+      <div class="li">
         <div class="grow"><b>Updates</b>
           <div class="note">Looks for a newer version on GitHub. This is the only time the app goes online.</div></div>
         <button type="button" disabled=${app.checking} onClick=${() => desktop.postMessage({ type: 'checkForUpdates' })}>
           ${app.checking ? 'Checking…' : 'Check for updates'}</button>
       </div>
     </div>
-    <p class="help">Closing this window keeps tracking in the tray: click the tray icon to open it again. To stop
-      tracking, right-click the tray icon and choose <b>Exit and stop tracking</b>.</p>
+    <p class="help">${app.closeAction === 'quit'
+      ? html`Closing this window stops tracking. While the app is open, the tray icon's menu has the same choices.`
+      : app.closeAction === 'background'
+        ? html`Closing this window keeps tracking in the tray: click the tray icon to open it again. Right-click it and
+            choose <b>Exit (tracking keeps running)</b> to close the app and leave tracking on.`
+        : html`Closing this window keeps tracking in the tray: click the tray icon to open it again. To stop
+            tracking, right-click the tray icon and choose <b>Exit and stop tracking</b>.`}</p>
     <p class="error" role="alert">${app.error || ''}</p>
   <//>`;
 }

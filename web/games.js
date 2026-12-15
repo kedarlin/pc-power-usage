@@ -4,8 +4,12 @@ import { html, useState } from './vendor/preact-htm.js';
 import { PageTop, Card, Rows, Pill, HBars, TipRow } from './ui.js';
 import {
   dateKey, fmtKWh, fmtDur, fmtWhen, fmtDay, money, hasPrice, gameTotals, currentSession, playStats, monthStart,
-  sessCost, plural, daysIn, MONTHS_LONG, DAYS, SOURCE_NAMES,
+  sessCost, plural, daysIn, MONTHS_LONG, DAYS, SOURCE_NAMES, sessLimit, limitText, LIMIT_WORDS,
 } from './lib.js';
+
+// What held a game back, as a small tag with the figures on hover.
+const Limit = ({ limit }) => limit
+  ? html`<span class=${'lean ' + limit.kind} title=${limitText(limit)}>${LIMIT_WORDS[limit.kind]}</span>` : '–';
 
 const SESSIONS_SHOWN = 8;
 
@@ -85,6 +89,7 @@ export function Games({ data, games }) {
             ['This session', cur ? fmtDur(cur[3]) : 'under a minute'],
             ['PC drawing now', data.now ? Math.round(data.now.wallW) + ' W' : '–'],
             cur && ['Electricity so far', fmtKWh(cur[4]) + ' kWh' + (curCost ? ' · ' + curCost : '')],
+            cur && sessLimit(cur) && ['Held back by, so far', html`<${Limit} limit=${sessLimit(cur)} />`],
           ]} />`
         : html`
           <div class="figure"><span class="big" style="font-size:24px">Nothing running</span></div>
@@ -129,10 +134,11 @@ export function Games({ data, games }) {
         ${!sessions.length ? html`<div class="empty">${sel ? 'No sessions of this game yet.' : 'No sessions yet.'}</div>` : html`
           <div class="agenda">${(showAll ? sessions : sessions.slice(0, SESSIONS_SHOWN)).map(s => {
             const d = new Date(s[1]);
-            const live = ongoing.has(s);
+            const live = ongoing.has(s), limit = sessLimit(s);
             return html`<div class="item">
               <div class="when"><b>${s[1].slice(11, 16)}</b><span>${DAYS[d.getDay()]} ${fmtDay(d)}</span></div>
-              <div class="what"><b>${s[0]}</b><span>${fmtDur(s[3])} · ${fmtKWh(s[4])} kWh${live ? '' : ' · until ' + s[2].slice(11, 16)}</span></div>
+              <div class="what"><b>${s[0]}</b><span>${fmtDur(s[3])} · ${fmtKWh(s[4])} kWh${live ? '' : ' · until ' + s[2].slice(11, 16)}</span>
+                ${limit && html`<span><${Limit} limit=${limit} /></span>`}</div>
               ${live ? html`<${Pill} kind="good">Playing<//>` : priced && html`<span class="pill plain">${money(cfg, sessCost(cfg, s))}</span>`}
             </div>`;
           })}</div>
@@ -145,7 +151,7 @@ export function Games({ data, games }) {
       ${!list.length ? html`<div class="empty">No games found yet. <a class="link-btn" href="#settings/games">Check the game settings</a></div>` : html`
         <div class="table-wrap"><table>
           <tr><th>Game</th><th>Played</th><th>Sessions</th><th>Last played</th><th>Average power</th>
-            ${priced && html`<th>Cost per hour</th>`}<th>kWh</th>${priced && html`<th>Cost</th>`}</tr>
+            ${priced && html`<th>Cost per hour</th>`}<th>kWh</th>${priced && html`<th>Cost</th>`}<th>Held back by</th></tr>
           ${list.map(t => html`<tr class=${'click' + (t.name === sel ? ' sel' : '') + (t.sessions ? '' : ' off')} onClick=${() => pick(t.name)}>
             <td><b>${t.name}</b> ${t.source && html`<span class="tag">${SOURCE_NAMES[t.source] || t.source}</span>`}
               ${t.playing ? html` <${Pill} kind="good">Playing<//>` : !t.installed ? html` <span class="pill plain">Uninstalled</span>` : ''}</td>
@@ -156,10 +162,16 @@ export function Games({ data, games }) {
             ${priced && html`<td>${t.costPerHour !== null ? money(cfg, t.costPerHour) : '–'}</td>`}
             <td>${t.sessions ? fmtKWh(t.kwh) : '–'}</td>
             ${priced && html`<td>${t.sessions ? money(cfg, t.cost) : '–'}</td>`}
+            <td><${Limit} limit=${t.limit} /></td>
           </tr>`)}
         </table></div>`}
       <p class="foot">A game counts while any of its programs is running, minimized too. Sessions under a minute are left
         out, and a session counts on the day it started. The electricity is what the whole PC used while the game ran;
         two games running at once share it.</p>
+      <p class="foot"><b>Held back by</b> is what set the pace while a game ran, from how busy the graphics card and the
+        busiest processor core were at each reading: <b>Graphics card</b> when the card was flat out (95% or more),
+        else <b>Processor</b> when one core nearly was (75% or more; games lean on one main thread, which Windows moves
+        between cores), else <b>Frame cap or light load</b>. The one that held at least half the time is shown, or <b>Mixed</b>. Hover for the figures. It needs an NVIDIA or AMD card,
+        and it's a hint, not a benchmark.</p>
     <//>`;
 }

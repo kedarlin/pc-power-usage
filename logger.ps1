@@ -1,7 +1,7 @@
 <#
   Power usage logger.
 
-  Every few seconds it reads GPU power from the NVIDIA driver (nvidia-smi), estimates CPU
+  Every few seconds it reads GPU power from the NVIDIA or AMD driver, estimates CPU
   power from CPU usage, adds an allowance for the rest of the system, PSU losses and
   (optionally) the monitor, and accumulates energy per day and per hour into data\.
   It also notices when you're away from the keyboard, warns you when the bill is heading over
@@ -24,6 +24,7 @@ $DataHome   = Get-DataHome   # settings and history; the file paths are set once
 $HistoryMs        = 30 * 60 * 1000  # live history kept for the dashboard chart
 $SaveEverySeconds = 30              # most that is lost if the PC loses power
 $HourlyDaysSent   = 70              # hourly totals sent to the dashboard (covers a 2-month bill)
+$AppDaysKept      = 400             # per-app totals kept in apps.csv
 $GameRescanMinutes = 30             # full rescan of the games folders; changes are noticed sooner
 
 function Write-Log([string]$Message) {
@@ -70,6 +71,7 @@ $DataDir    = Join-Path $DataHome 'data'
 $CsvPath    = Join-Path $DataDir 'daily.csv'
 $HourlyPath = Join-Path $DataDir 'hourly.csv'
 $GamesPath  = Join-Path $DataDir 'game-sessions.csv'
+$AppsPath   = Join-Path $DataDir 'apps.csv'
 $AlertsPath = Join-Path $DataDir 'alerts.txt'
 $LogPath    = Join-Path $DataDir 'logger.log'
 $OldLogPath = Join-Path $DataDir 'logger.old.log'
@@ -100,6 +102,8 @@ $DefaultConfig = [ordered]@{
     Budget          = 0     # per bill period; 0 = no budget alerts
     Co2KgPerKWh     = 0     # grid emission factor; 0 = don't show CO2
     Theme           = 'auto'  # dashboard colours: auto (follows Windows), sand, sage or midnight
+    GpuAwakeAlert   = $true   # notify when the graphics card stays busy while you're away
+    TrackApps       = $true   # share the power out between the apps using it (apps.csv)
 }
 $Themes = @('auto', 'sand', 'sage', 'midnight')
 # Prices and Parts are lists (see core.ps1), and so are GamesFolders, GameLaunchers and
@@ -151,7 +155,7 @@ function Read-Config {
         # Older config files had one price for everything.
         $old = 0.0
         if ([double]::TryParse([string]$json.PricePerKWh, [Globalization.NumberStyles]::Float, $Inv, [ref]$old) -and $old -gt 0) {
-            $cfg.Prices = @(@{ From = ''; Rate = $old })
+            $cfg.Prices = @(@{ From = ''; Rate = $old; Bands = @() })
         }
     }
     if ($json -and $null -ne $json.Parts) {
@@ -170,6 +174,9 @@ function Read-Config {
     }
     $cfg.Theme = ([string]$cfg.Theme).ToLowerInvariant()
     if ($Themes -notcontains $cfg.Theme) { $cfg.Theme = 'auto' }
+    # Only false (or "false") turns it off; [string]$false is "False".
+    $cfg.GpuAwakeAlert = [string]$cfg.GpuAwakeAlert -ne 'false'
+    $cfg.TrackApps = [string]$cfg.TrackApps -ne 'false'
     $cfg
 }
 
@@ -192,7 +199,10 @@ function Write-FileSafely([string]$Path, [string]$Text) {
 
 # Writes config.json by hand (rather than ConvertTo-Json) so it stays tidy for people who edit it.
 function Write-Config($Cfg) {
-    $prices = @($Cfg.Prices | ForEach-Object { '    { "From": "' + $_.From + '", "Rate": ' + (JsonNum $_.Rate) + ' }' })
+    $prices = @($Cfg.Prices | ForEach-Object {
+        $bands = @(@($_.Bands) | Where-Object { $null -ne $_ } | ForEach-Object { '{ "From": ' + $_.From + ', "To": ' + $_.To + ', "Rate": ' + (JsonNum $_.Rate) + ' }' })
+        '    { "From": "' + $_.From + '", "Rate": ' + (JsonNum $_.Rate) + $(if ($bands.Count) { ', "Bands": [' + ($bands -join ', ') + ']' }) + ' }'
+    })
     $pricesJson = if ($prices.Count) { "[`r`n" + ($prices -join ",`r`n") + "`r`n  ]" } else { '[]' }
     $parts = @($Cfg.Parts | ForEach-Object { '    { "Name": ' + (ConvertTo-JsonString $_.Name) + ', "Watts": ' + (JsonNum $_.Watts) + ' }' })
     $partsJson = if ($parts.Count) { "[`r`n" + ($parts -join ",`r`n") + "`r`n  ]" } else { '[]' }
@@ -209,6 +219,8 @@ function Write-Config($Cfg) {
         '  "Budget": ' + (JsonNum $Cfg.Budget) + ','
         '  "Co2KgPerKWh": ' + (JsonNum $Cfg.Co2KgPerKWh) + ','
         '  "Theme": "' + $Cfg.Theme + '",'
+        '  "GpuAwakeAlert": ' + $(if ($Cfg.GpuAwakeAlert) { 'true' } else { 'false' }) + ','
+        '  "TrackApps": ' + $(if ($Cfg.TrackApps) { 'true' } else { 'false' }) + ','
         '  "GamesFolders": [' + (@($Cfg.GamesFolders | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + '],'
         '  "GameLaunchers": [' + (@($Cfg.GameLaunchers | ForEach-Object { '"' + $_ + '"' }) -join ', ') + '],'
         '  "GamesIgnored": [' + (@($Cfg.GamesIgnored | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + ']'
@@ -262,34 +274,126 @@ function Save-All {
     Save-DataFile $HourlyPath (Format-HourlyCsv $Hours)
     # No file until a game has been played, for people who don't use game tracking.
     if ($GameSessions.Count -or (Test-Path $GamesPath)) { Save-DataFile $GamesPath (Format-GameSessionsCsv $GameSessions) }
+    if ($Apps.Count -or (Test-Path $AppsPath)) {
+        $today = Get-Date
+        Save-DataFile $AppsPath (Format-AppsCsv $Apps (ConvertTo-DateKey $today) (ConvertTo-DateKey $today.AddDays(-$AppDaysKept)))
+    }
 }
 
 $Days  = Read-DataFile $CsvPath ${function:ConvertFrom-DailyCsv}
 $Hours = Read-DataFile $HourlyPath ${function:ConvertFrom-HourlyCsv}
 $GameSessions = Read-DataFile $GamesPath ${function:ConvertFrom-GameSessionsCsv}
 $LastSession  = Get-LastSessions $GameSessions
+$Apps = Read-DataFile $AppsPath ${function:ConvertFrom-AppsCsv}
 
 # ---- sensors ------------------------------------------------------------------------------
 
 $NvidiaSmi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
-if (-not $NvidiaSmi) { Write-Log 'nvidia-smi not found; GPU power will read as 0 W' }
 
-# Board power reported by the NVIDIA driver, summed over all NVIDIA GPUs. $null if unavailable.
-function Get-GpuWatts {
-    if (-not $NvidiaSmi) { return $null }
+# AMD graphics cards, through the driver's own library (atiadlxx.dll, installed with every
+# Radeon driver; nothing else to install). Each separate graphics card that reports its power
+# is read; integrated Radeon graphics is skipped, because its power is part of the processor's,
+# which is already estimated. NEW AND UNTESTED ON REAL AMD CARDS: the log lists what was found,
+# so a report can say what the driver gave.
+$AmdOk = $false
+if (Test-Path (Join-Path $env:SystemRoot 'System32\atiadlxx.dll')) {
     try {
-        $total = 0.0
-        $any = $false
-        foreach ($line in @(& $NvidiaSmi --query-gpu=power.draw --format=csv,noheader,nounits 2>$null)) {
-            $w = 0.0
-            if ([double]::TryParse(([string]$line).Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$w)) {
-                $total += $w
-                $any = $true
+        Add-Type -Namespace PowerUsage -Name Adl -MemberDefinition @'
+public delegate IntPtr MallocCallback(int size);
+[DllImport("atiadlxx.dll")] static extern int ADL2_Main_Control_Create(MallocCallback callback, int connectedOnly, out IntPtr context);
+[DllImport("atiadlxx.dll")] static extern int ADL2_Adapter_NumberOfAdapters_Get(IntPtr context, out int count);
+[DllImport("atiadlxx.dll")] static extern int ADL2_Adapter_AdapterInfo_Get(IntPtr context, IntPtr info, int size);
+[DllImport("atiadlxx.dll")] static extern int ADL2_Adapter_ASICFamilyType_Get(IntPtr context, int adapter, out int types, out int valid);
+[DllImport("atiadlxx.dll")] static extern int ADL2_New_QueryPMLogData_Get(IntPtr context, int adapter, IntPtr output);
+static readonly MallocCallback alloc = size => Marshal.AllocHGlobal(size);   // kept alive for the driver
+static IntPtr context;
+static readonly IntPtr log = Marshal.AllocHGlobal(4 + 256 * 8);   // ADLPMLogDataOutput: size, then 256 x { supported, value }
+const int AdapterInfoSize = 1572, AsicPower = 23, GfxActivity = 19, Integrated = 2;
+public static System.Collections.Generic.List<int> Cards = new System.Collections.Generic.List<int>();
+
+// Finds the cards to read. Returns one line per AMD adapter, for the log.
+public static string[] Init() {
+    var notes = new System.Collections.Generic.List<string>();
+    int count;
+    if (ADL2_Main_Control_Create(alloc, 1, out context) != 0) return new[] { "AMD driver library didn't start" };
+    if (ADL2_Adapter_NumberOfAdapters_Get(context, out count) != 0 || count <= 0) return new[] { "AMD driver reports no adapters" };
+    IntPtr info = Marshal.AllocHGlobal(AdapterInfoSize * count);
+    try {
+        if (ADL2_Adapter_AdapterInfo_Get(context, info, AdapterInfoSize * count) != 0) return new[] { "AMD adapter list unavailable" };
+        var buses = new System.Collections.Generic.HashSet<int>();
+        for (int i = 0; i < count; i++) {
+            IntPtr a = info + i * AdapterInfoSize;
+            int index = Marshal.ReadInt32(a, 4), bus = Marshal.ReadInt32(a, 264), vendor = Marshal.ReadInt32(a, 276);
+            string name = Marshal.PtrToStringAnsi(a + 280);
+            // Each card is listed once per display output: read it once.
+            if ((vendor != 1002 && vendor != 0x1002) || !buses.Add(bus)) continue;
+            int types, valid;
+            if (ADL2_Adapter_ASICFamilyType_Get(context, index, out types, out valid) == 0 && (types & valid & Integrated) != 0) {
+                notes.Add(name + ": integrated graphics, counted with the processor");
+                continue;
             }
+            int[] r = Read(index);
+            if (r == null) { notes.Add(name + ": the driver gives no power reading (it may be too old, or the card too old)"); continue; }
+            Cards.Add(index);
+            notes.Add(name + ": reading power, now " + r[0] + " W" + (r[1] >= 0 ? ", " + r[1] + "% busy" : ""));
         }
-        if ($any) { return $total }
-    } catch { }
-    $null
+    } finally { Marshal.FreeHGlobal(info); }
+    if (notes.Count == 0) notes.Add("no AMD graphics found");
+    return notes.ToArray();
+}
+
+// { watts, busy % or -1 }, or null if the card gives no power reading.
+public static int[] Read(int adapter) {
+    if (ADL2_New_QueryPMLogData_Get(context, adapter, log) != 0) return null;
+    if (Marshal.ReadInt32(log, 4 + AsicPower * 8) == 0) return null;
+    int watts = Marshal.ReadInt32(log, 4 + AsicPower * 8 + 4);
+    int busy = Marshal.ReadInt32(log, 4 + GfxActivity * 8) != 0 ? Marshal.ReadInt32(log, 4 + GfxActivity * 8 + 4) : -1;
+    return new[] { watts, busy };
+}
+'@
+        foreach ($note in [PowerUsage.Adl]::Init()) { Write-Log "AMD graphics: $note" }
+        $AmdOk = [PowerUsage.Adl]::Cards.Count -gt 0
+    } catch { Write-Log "AMD graphics: couldn't read the driver: $_" }
+}
+if (-not $NvidiaSmi -and -not $AmdOk) { Write-Log 'no NVIDIA or AMD graphics card to read; GPU power will read as 0 W' }
+
+# Graphics card power at the board, summed over every card read (NVIDIA through nvidia-smi, AMD
+# through its driver), and how busy the busiest one is (%):
+# @{ Watts; Util ($null if not reported); Source ('nvidia', 'amd' or 'nvidia+amd') }. $null if none.
+function Get-GpuReading {
+    $total = 0.0; $util = $null; $sources = @()
+    if ($NvidiaSmi) {
+        try {
+            $any = $false
+            foreach ($line in @(& $NvidiaSmi --query-gpu=power.draw,utilization.gpu --format=csv,noheader,nounits 2>$null)) {
+                $parts = ([string]$line).Split(',')
+                $w = 0.0; $u = 0.0
+                if ([double]::TryParse($parts[0].Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$w)) {
+                    $total += $w
+                    $any = $true
+                }
+                if ($parts.Count -gt 1 -and [double]::TryParse($parts[1].Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$u)) {
+                    if ($null -eq $util -or $u -gt $util) { $util = $u }
+                }
+            }
+            if ($any) { $sources += 'nvidia' }
+        } catch { }
+    }
+    if ($AmdOk) {
+        try {
+            $any = $false
+            foreach ($card in [PowerUsage.Adl]::Cards) {
+                $r = [PowerUsage.Adl]::Read($card)
+                if (-not $r) { continue }
+                $total += $r[0]
+                $any = $true
+                if ($r[1] -ge 0 -and ($null -eq $util -or $r[1] -gt $util)) { $util = [double]$r[1] }
+            }
+            if ($any) { $sources += 'amd' }
+        } catch { }
+    }
+    if (-not $sources.Count) { return $null }
+    @{ Watts = $total; Util = $util; Source = ($sources -join '+') }
 }
 
 # '% Processor Utility' matches Task Manager's CPU figure; the older counter is a fallback.
@@ -307,6 +411,36 @@ function New-CpuCounter {
 }
 
 $cpuCounter = New-CpuCounter
+
+# The busiest processor core's use (%) since the last call, for telling whether a game is held
+# back by the processor: games lean on one main thread, which the total hides. Read only while
+# a game runs; $null on the first call after a pause, which has nothing recent to compare with.
+$CoreCategory = $null; $CoreCounterName = $null
+foreach ($spec in @(@('Processor Information', '% Processor Utility'), @('Processor', '% Processor Time'))) {
+    try {
+        $c = New-Object Diagnostics.PerformanceCounterCategory $spec[0]
+        if ($c.ReadCategory().Contains($spec[1])) { $CoreCategory = $c; $CoreCounterName = $spec[1]; break }
+    } catch { }
+}
+if (-not $CoreCategory) { Write-Log 'no per-core CPU counters; games will not show what limits them' }
+$PrevCoreRead = $null; $PrevCoreUtc = [DateTime]::MinValue
+
+function Get-TopCoreUtil {
+    if (-not $CoreCategory) { return $null }
+    $read = $CoreCategory.ReadCategory()[$CoreCounterName]
+    $nowUtc = [DateTime]::UtcNow
+    $prev = $script:PrevCoreRead
+    $fresh = $prev -and ($nowUtc - $script:PrevCoreUtc).TotalSeconds -le $cfg.SampleSeconds * 3
+    $script:PrevCoreRead = $read; $script:PrevCoreUtc = $nowUtc
+    if (-not $fresh) { return $null }
+    $top = 0.0
+    foreach ($inst in @($read.Keys)) {
+        if ($inst -like '*_Total' -or -not $prev.Contains($inst)) { continue }
+        $v = [Diagnostics.CounterSample]::Calculate($prev[$inst].Sample, $read[$inst].Sample)
+        if ($v -gt $top) { $top = $v }
+    }
+    [Math]::Min(100.0, $top)
+}
 
 # Seconds since the last keyboard or mouse input in this Windows session (GetLastInputInfo).
 # Compiled once at startup; if that fails, idle detection is simply off.
@@ -330,6 +464,150 @@ public static double IdleSeconds() {
 function Get-IdleSeconds {
     if (-not $IdleTimerOk) { return 0.0 }
     try { [PowerUsage.UserInput]::IdleSeconds() } catch { 0.0 }
+}
+
+# After how many minutes Windows puts the PC to sleep when plugged in (the active power plan's
+# "sleep after" setting), read through the power API: 0 = never, $null = unknown.
+$SleepReadOk = $false
+try {
+    Add-Type -Namespace PowerUsage -Name PowerPlan -MemberDefinition @'
+[DllImport("powrprof.dll")]
+static extern uint PowerGetActiveScheme(IntPtr root, out IntPtr scheme);
+[DllImport("powrprof.dll")]
+static extern uint PowerReadACValueIndex(IntPtr root, IntPtr scheme, ref Guid subgroup, ref Guid setting, out uint value);
+[DllImport("kernel32.dll")]
+static extern IntPtr LocalFree(IntPtr mem);
+public static long SleepAfterSeconds() {
+    IntPtr scheme;
+    if (PowerGetActiveScheme(IntPtr.Zero, out scheme) != 0) return -1;
+    try {
+        Guid sleep = new Guid("238c9fa8-0aad-41ed-83f4-97be242c8f20");
+        Guid standbyIdle = new Guid("29f6c1db-86da-48c5-9fdb-f2b67b1f44da");
+        uint value;
+        if (PowerReadACValueIndex(IntPtr.Zero, scheme, ref sleep, ref standbyIdle, out value) != 0) return -1;
+        return value;
+    } finally { LocalFree(scheme); }
+}
+'@
+    $SleepReadOk = $true
+} catch { Write-Log "sleep setting unavailable: $_" }
+
+function Get-SleepAfterMinutes {
+    if (-not $SleepReadOk) { return $null }
+    try {
+        $s = [PowerUsage.PowerPlan]::SleepAfterSeconds()
+        if ($s -lt 0) { $null } else { [Math]::Round($s / 60, 1) }
+    } catch { $null }
+}
+
+# ---- apps ---------------------------------------------------------------------------------
+# CPU time per process from the "Process" counters (every process, protected ones too) and
+# GPU engine use per process from the "GPU Engine" counters (Windows 10 1709 and later, any
+# graphics card). Each read takes a few milliseconds. Processes are grouped into apps by their
+# description ("Google Chrome"), or their name when they have none.
+
+$ProcCounters = $null; $GpuCounters = $null
+try { $ProcCounters = New-Object Diagnostics.PerformanceCounterCategory 'Process'; [void]$ProcCounters.ReadCategory() } catch { $ProcCounters = $null; Write-Log "per-app CPU use unavailable: $_" }
+try { $GpuCounters = New-Object Diagnostics.PerformanceCounterCategory 'GPU Engine'; [void]$GpuCounters.ReadCategory() } catch { $GpuCounters = $null; Write-Log "per-app GPU use unavailable: $_" }
+$PrevProcTicks = @{}      # process id -> CPU time at the last read
+$PrevGpuUse = $null       # the last read of 'Utilization Percentage'
+$AppLabels = @{}          # process name -> app name
+$AppsNow = @{}            # app -> @{ Cpu; Gpu } watts, smoothed, for the dashboard
+
+function Get-AppLabel([string]$Name, [int]$ProcId) {
+    if ($AppLabels.ContainsKey($Name)) { return $AppLabels[$Name] }
+    $label = $Name
+    # ImagePath is set up in the games section below, before the first sample is taken.
+    if ($ProcPathOk) {
+        try {
+            $path = [PowerUsage.Processes]::ImagePath($ProcId)
+            if ($path) {
+                $desc = [Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileDescription
+                if ($desc -and $desc.Trim()) { $label = $desc }
+            }
+        } catch { }   # gone already: keep the process name
+    }
+    if ($label -ceq $label.ToLowerInvariant() -and $label.Length) { $label = $label.Substring(0, 1).ToUpperInvariant() + $label.Substring(1) }
+    $label = ConvertTo-AppName $label
+    $AppLabels[$Name] = $label
+    $label
+}
+
+# CPU and GPU use per app since the last call: @{ Cpu = @{ app = ticks }; Gpu = @{ app = % } }.
+function Get-AppUse {
+    $cpu = @{}; $gpu = @{}; $names = @{}
+    if ($ProcCounters) {
+        $data = $ProcCounters.ReadCategory()
+        $ids = $data['ID Process']; $times = $data['% Processor Time']
+        $seen = @{}
+        foreach ($inst in @($times.Keys)) {
+            if ($inst -eq '_Total' -or $inst -eq 'Idle' -or -not $ids.Contains($inst)) { continue }
+            $procId = [int]$ids[$inst].RawValue
+            $ticks = $times[$inst].RawValue
+            $names[$procId] = $inst -replace '#\d+$', ''
+            $seen[$procId] = $ticks
+            if ($PrevProcTicks.ContainsKey($procId)) {
+                $d = $ticks - $PrevProcTicks[$procId]
+                if ($d -gt 0) { $app = Get-AppLabel $names[$procId] $procId; $cpu[$app] = [double]$cpu[$app] + $d }
+            }
+        }
+        $script:PrevProcTicks = $seen
+    }
+    if ($GpuCounters) {
+        $use = $GpuCounters.ReadCategory()['Utilization Percentage']
+        if ($PrevGpuUse) {
+            # Like Task Manager: a process's GPU use is its busiest engine.
+            $byId = @{}
+            foreach ($inst in @($use.Keys)) {
+                if ($inst -notmatch '^pid_(\d+)_' -or -not $PrevGpuUse.Contains($inst)) { continue }
+                $v = [Diagnostics.CounterSample]::Calculate($PrevGpuUse[$inst].Sample, $use[$inst].Sample)
+                $procId = [int]$Matches[1]
+                if ($v -gt [double]$byId[$procId]) { $byId[$procId] = $v }
+            }
+            foreach ($procId in @($byId.Keys)) {
+                if (-not $names.ContainsKey($procId)) { continue }
+                $app = Get-AppLabel $names[$procId] $procId
+                $gpu[$app] = [double]$gpu[$app] + $byId[$procId]
+            }
+        }
+        $script:PrevGpuUse = $use
+    }
+    @{ Cpu = $cpu; Gpu = $gpu }
+}
+
+# Shares this reading's power above idle between the apps, at the wall (so with the power
+# supply's loss), and keeps a smoothed "right now" per app.
+function Add-AppSample([string]$DateKey, [double]$CpuW, $Gpu, [double]$Seconds) {
+    if (-not $cfg.TrackApps) { $script:AppsNow = @{}; return }
+    try {
+        $use = Get-AppUse
+        $cpuExtra = [Math]::Max(0, $CpuW - $cfg.CpuIdleWatts) / $cfg.PsuEfficiency
+        $gpuExtra = if ($null -eq $Gpu -or $null -eq $GpuFloorW) { 0.0 } else { [Math]::Max(0, $Gpu - $GpuFloorW) / $cfg.PsuEfficiency }
+        $split = Split-AppPower $use.Cpu $use.Gpu $cpuExtra $gpuExtra
+        Add-AppEnergy $Apps $DateKey $split $Seconds
+        $now = @{}
+        foreach ($app in @($split.Keys) + @($AppsNow.Keys)) {
+            if ($now.ContainsKey($app)) { continue }
+            $old = if ($AppsNow.ContainsKey($app)) { $AppsNow[$app] } else { @{ Cpu = 0.0; Gpu = 0.0 } }
+            $new = if ($split.ContainsKey($app)) { $split[$app] } else { @{ Cpu = 0.0; Gpu = 0.0 } }
+            $e = @{ Cpu = 0.6 * $old.Cpu + 0.4 * $new.Cpu; Gpu = 0.6 * $old.Gpu + 0.4 * $new.Gpu }
+            if ($e.Cpu + $e.Gpu -ge 0.2) { $now[$app] = $e }
+        }
+        $script:AppsNow = $now
+        Clear-Problem 'apps' 'per-app power working again'
+    } catch { Write-Problem 'apps' "per-app power failed: $_" }
+}
+
+# /api/apps: { now: [[app, cpuW, gpuW], ...] biggest first, days: [[date, app, cpuKWh, gpuKWh], ...] }
+function Get-AppsJson {
+    $now = @($AppsNow.Keys | Sort-Object { -($AppsNow[$_].Cpu + $AppsNow[$_].Gpu) } | Select-Object -First 10 | ForEach-Object {
+        '[' + (ConvertTo-JsonString $_) + ',' + (Num $AppsNow[$_].Cpu 1) + ',' + (Num $AppsNow[$_].Gpu 1) + ']' })
+    $cutoff = ConvertTo-DateKey (Get-Date).AddDays(-$HourlyDaysSent)
+    $days = foreach ($k in ($Apps.Keys | Sort-Object)) {
+        if ($k.Substring(0, 10) -lt $cutoff) { continue }
+        '["' + $k.Substring(0, 10) + '",' + (ConvertTo-JsonString $k.Substring(11)) + ',' + (Num ($Apps[$k].CpuWh / 1000) 5) + ',' + (Num ($Apps[$k].GpuWh / 1000) 5) + ']'
+    }
+    '{"tracking":' + (JsonBool $cfg.TrackApps) + ',"now":[' + ($now -join ',') + '],"days":[' + (@($days) -join ',') + ']}'
 }
 
 # ---- games --------------------------------------------------------------------------------
@@ -424,7 +702,7 @@ if (Test-Path $AlertsPath) { foreach ($line in [IO.File]::ReadAllLines($AlertsPa
 function Invoke-BudgetCheck {
     if ($cfg.Budget -le 0) { return }
     try {
-        $status = Get-PeriodStatus $Days $cfg (Get-Date)
+        $status = Get-PeriodStatus $Days $cfg (Get-Date) $Hours
         foreach ($alert in @(Get-BudgetAlerts $status $cfg.Budget $cfg.Currency)) {
             if (-not $SentAlerts.Add($alert.Key)) { continue }
             Add-Content -Path $AlertsPath -Value $alert.Key
@@ -443,6 +721,9 @@ $histCpu  = New-Object 'System.Collections.Generic.List[double]'
 $histGpu  = New-Object 'System.Collections.Generic.List[double]'
 $histWall = New-Object 'System.Collections.Generic.List[double]'
 $lastSampleUtc = [DateTime]::UtcNow
+$GpuFloorW = $null        # the lowest GPU reading this run: the card's own idle draw
+$AwakeSinceUtc = $null    # when the card started being busy during this idle stretch
+$AwakeAlerted = $false    # already notified during this idle stretch
 
 function Add-Sample {
     $nowUtc = [DateTime]::UtcNow
@@ -457,7 +738,8 @@ function Add-Sample {
     }
     # CPU power is not readable without a kernel driver, so estimate it linearly from usage.
     $cpuW  = $cfg.CpuIdleWatts + ($cfg.CpuMaxWatts - $cfg.CpuIdleWatts) * $util / 100
-    $gpu   = Get-GpuWatts
+    $gpuRead = Get-GpuReading
+    $gpu   = if ($gpuRead) { $gpuRead.Watts } else { $null }
     $gpuW  = if ($null -eq $gpu) { 0.0 } else { $gpu }
     $idleSec = Get-IdleSeconds
     $idle  = $idleSec -ge $cfg.IdleMinutes * 60
@@ -479,19 +761,44 @@ function Add-Sample {
     $d.WallWh    += $wallWh
     $d.MonitorWh += $monW * $dt / 3600
     if ($idle) { $d.IdleSec += $dt; $d.IdleWh += $wallWh }
+    if ($null -ne $gpu -and $gpu -gt 0 -and ($null -eq $script:GpuFloorW -or $gpu -lt $script:GpuFloorW)) { $script:GpuFloorW = $gpu }
+    $awake = $idle -and $null -ne $gpu -and (Test-GpuAwake $gpu $script:GpuFloorW)
+    if ($awake) {
+        $d.AwakeSec += $dt; $d.AwakeWh += $wallWh
+        if ($null -eq $script:AwakeSinceUtc) { $script:AwakeSinceUtc = $nowUtc }
+        $mins = ($nowUtc - $script:AwakeSinceUtc).TotalMinutes
+        if (-not $script:AwakeAlerted -and $mins -ge $GpuAwakeAlertMinutes) {
+            $script:AwakeAlerted = $true
+            $alert = Get-GpuAwakeAlert $gpu $mins
+            Write-Log "gpu busy while idle: $($alert.Text)"
+            if ($cfg.GpuAwakeAlert) { Show-Toast $alert.Title $alert.Text }
+        }
+    } else {
+        $script:AwakeSinceUtc = $null
+        # One notification per time away: it can come again once you've been back.
+        if (-not $idle) { $script:AwakeAlerted = $false }
+    }
+    Add-AppSample $key $cpuW $gpu $dt
     $hourKey = $key + ' ' + $now.ToString('HH', $Inv)
     $Hours[$hourKey] = [double]$Hours[$hourKey] + $wallWh
 
     $playing = @()
     try {
         $playing = @(Get-RunningGames)
-        foreach ($g in @(Add-GameSample $GameSessions $LastSession $playing $now $dt $wallWh)) { Write-Log "game started: $g" }
+        # What limits the game needs both figures; without GPU use (no card read) it isn't recorded.
+        $load = $null
+        if ($playing.Count) {
+            $top = Get-TopCoreUtil
+            if ($null -ne $top -and $gpuRead -and $null -ne $gpuRead.Util) { $load = @{ GpuUtil = $gpuRead.Util; TopCore = $top } }
+        } else { $script:PrevCoreRead = $null }
+        foreach ($g in @(Add-GameSample $GameSessions $LastSession $playing $now $dt $wallWh $load)) { Write-Log "game started: $g" }
         Clear-Problem 'games' 'game tracking working again'
     } catch { Write-Problem 'games' "game tracking failed: $_" }
 
     $ms = [double][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $script:Live = @{ T = $ms; CpuW = $cpuW; GpuW = $gpuW; MonW = $monW; WallW = $wallW; CpuUtil = $util
-                      GpuOk = ($null -ne $gpu); Idle = $idle; IdleSec = $idleSec; Playing = $playing }
+                      GpuOk = ($null -ne $gpu); GpuSource = $(if ($gpuRead) { $gpuRead.Source } else { '' }); Idle = $idle; IdleSec = $idleSec; Playing = $playing
+                      Awake = $awake; AwakeSec = $(if ($awake) { ($nowUtc - $script:AwakeSinceUtc).TotalSeconds } else { 0.0 }) }
     $histT.Add($ms); $histCpu.Add($cpuW); $histGpu.Add($gpuW); $histWall.Add($wallW)
     while ($histT.Count -gt 0 -and $histT[0] -lt $ms - $HistoryMs) {
         $histT.RemoveAt(0); $histCpu.RemoveAt(0); $histGpu.RemoveAt(0); $histWall.RemoveAt(0)
@@ -514,12 +821,14 @@ function Get-NowJson {
     if (-not $Live) { return 'null' }
     '{"t":' + (Num $Live.T 0) + ',"cpuW":' + (Num $Live.CpuW 1) + ',"gpuW":' + (Num $Live.GpuW 1) +
         ',"monW":' + (Num $Live.MonW 1) + ',"wallW":' + (Num $Live.WallW 1) + ',"cpuUtil":' + (Num $Live.CpuUtil 1) +
-        ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) +
+        ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"gpuSource":"' + $Live.GpuSource + '","idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) +
+        ',"gpuAwake":' + (JsonBool $Live.Awake) + ',"awakeSec":' + (Num $Live.AwakeSec 0) +
         ',"playing":[' + (@($Live.Playing | ForEach-Object { ConvertTo-JsonString $_ }) -join ',') + ']}'
 }
 
 function Get-LiveJson {
     $now = Get-NowJson
+    $sleepMin = Get-SleepAfterMinutes
     $parts = @($cfg.Parts | ForEach-Object { '{"name":' + (ConvertTo-JsonString $_.Name) + ',"watts":' + (JsonNum $_.Watts) + '}' })
     $config = '{"sampleSeconds":' + (JsonNum $cfg.SampleSeconds) + ',"cpuIdleWatts":' + (JsonNum $cfg.CpuIdleWatts) +
               ',"cpuMaxWatts":' + (JsonNum $cfg.CpuMaxWatts) + ',"otherWatts":' + (JsonNum $cfg.OtherWatts) +
@@ -527,17 +836,21 @@ function Get-LiveJson {
               ',"psuEfficiency":' + (JsonNum $cfg.PsuEfficiency) + ',"monitorWatts":' + (JsonNum $cfg.MonitorWatts) +
               ',"idleMinutes":' + (JsonNum $cfg.IdleMinutes) + ',"idleTimerOk":' + (JsonBool $IdleTimerOk) +
               ',"currency":' + (ConvertTo-JsonString $cfg.Currency) +
-              ',"prices":[' + (@($cfg.Prices | ForEach-Object { '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + '}' }) -join ',') + ']' +
+              ',"prices":[' + (@($cfg.Prices | ForEach-Object {
+                  $bands = @(@($_.Bands) | Where-Object { $null -ne $_ } | ForEach-Object { '{"from":' + $_.From + ',"to":' + $_.To + ',"rate":' + (JsonNum $_.Rate) + '}' })
+                  '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + ',"bands":[' + ($bands -join ',') + ']}' }) -join ',') + ']' +
               ',"billCycleStart":"' + $cfg.BillCycleStart + '","billCycleMonths":' + $cfg.BillCycleMonths +
-              ',"budget":' + (JsonNum $cfg.Budget) + ',"co2KgPerKWh":' + (JsonNum $cfg.Co2KgPerKWh) + ',"theme":"' + $cfg.Theme + '"}'
+              ',"budget":' + (JsonNum $cfg.Budget) + ',"co2KgPerKWh":' + (JsonNum $cfg.Co2KgPerKWh) + ',"theme":"' + $cfg.Theme + '"' +
+              ',"gpuAwakeAlert":' + (JsonBool $cfg.GpuAwakeAlert) + ',"trackApps":' + (JsonBool $cfg.TrackApps) + ',"sleepAfterMin":' + $(if ($null -eq $sleepMin) { 'null' } else { JsonNum $sleepMin }) + '}'
     $history = '{"t":' + (ConvertTo-JsonArray $histT 0) + ',"cpu":' + (ConvertTo-JsonArray $histCpu 1) +
                ',"gpu":' + (ConvertTo-JsonArray $histGpu 1) + ',"wall":' + (ConvertTo-JsonArray $histWall 1) + '}'
-    # days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh]
+    # days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh, awakeHours, awakeKWh]
     $rows = foreach ($key in ($Days.Keys | Sort-Object)) {
         $d = $Days[$key]
         '["' + $key + '",' + (Num ($d.OnSec / 3600) 4) + ',' + (Num ($d.CpuWh / 1000) 5) + ',' +
             (Num ($d.GpuWh / 1000) 5) + ',' + (Num ($d.WallWh / 1000) 5) + ',' + (Num ($d.IdleSec / 3600) 4) + ',' +
-            (Num ($d.IdleWh / 1000) 5) + ',' + (Num ($d.MonitorWh / 1000) 5) + ']'
+            (Num ($d.IdleWh / 1000) 5) + ',' + (Num ($d.MonitorWh / 1000) 5) + ',' + (Num ($d.AwakeSec / 3600) 4) + ',' +
+            (Num ($d.AwakeWh / 1000) 5) + ']'
     }
     # hours rows (recent days only): [date, hour, wallKWh]
     $cutoff = ConvertTo-DateKey (Get-Date).AddDays(-$HourlyDaysSent)
@@ -643,6 +956,14 @@ function Save-Settings($Context) {
             $new.GameLaunchers = @($GameLaunchers.Keys | Where-Object { $on -contains $_ })
         }
         if ($sent -contains 'gamesIgnored') { $new.GamesIgnored = @(ConvertTo-GameNameList $in.gamesIgnored) }
+        if ($sent -contains 'trackApps') {
+            if ($in.trackApps -isnot [bool]) { throw 'trackApps must be true or false' }
+            $new.TrackApps = $in.trackApps
+        }
+        if ($sent -contains 'gpuAwakeAlert') {
+            if ($in.gpuAwakeAlert -isnot [bool]) { throw 'gpuAwakeAlert must be true or false' }
+            $new.GpuAwakeAlert = $in.gpuAwakeAlert
+        }
     } catch { Send-Error $Context 400 "$($_.Exception.Message)"; return }
 
     try { Write-Config $new } catch {
@@ -699,6 +1020,7 @@ function Invoke-Request($Context) {
         switch ($path) {
             '/api/live'     { Send-Response $Context (Get-LiveJson) 'application/json; charset=utf-8' }
             '/api/now'      { Send-Response $Context (Get-NowJson) 'application/json; charset=utf-8' }
+            '/api/apps'     { Send-Response $Context (Get-AppsJson) 'application/json; charset=utf-8' }
             '/api/games'    {
                 $playing = if ($Live) { $Live.Playing } else { @() }
                 Send-Response $Context (Format-GamesJson $cfg $GameCatalog $GameSessions $playing) 'application/json; charset=utf-8'

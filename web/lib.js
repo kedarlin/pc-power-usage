@@ -3,8 +3,9 @@
 //
 // Data from the logger (/api/live):
 //   config: { currency, prices: [{from: 'yyyy-MM-dd' or '', rate}], billCycleStart, billCycleMonths,
-//             budget, co2KgPerKWh, idleMinutes, monitorWatts, ... }
-//   days:   [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh]
+//             budget, co2KgPerKWh, idleMinutes, monitorWatts, sleepAfterMin, gpuAwakeAlert, ... }
+//   days:   [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh, awakeHours, awakeKWh]
+//           (awake: idle time while the graphics card stayed busy, part of idle; older rows lack it)
 //   hours:  [date, hour, wallKWh]
 // and /api/games:
 //   sessions: [game, start, end, hours, kWh], times local 'yyyy-MM-ddTHH:mm:ss', oldest first
@@ -20,6 +21,11 @@ export const pad = n => String(n).padStart(2, '0');
 export const dateKey = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 export const parseKey = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
 export const fmtW = w => Math.round(w) + ' W';
+// Small amounts in Wh, as an app's energy usually is: "0.4 Wh", "35 Wh", "1.24 kWh".
+export function fmtEnergy(kwh) {
+  const wh = kwh * 1000;
+  return wh < 1000 ? (wh < 10 ? wh.toFixed(1) : Math.round(wh)) + ' Wh' : fmtKWh(kwh) + ' kWh';
+}
 export function fmtKWh(x) { return x < 1 ? x.toFixed(3) : x < 10 ? x.toFixed(2) : x < 100 ? x.toFixed(1) : Math.round(x).toLocaleString('en'); }
 export function fmtDur(hours) {
   const mins = Math.round(hours * 60);
@@ -59,16 +65,60 @@ export function niceAxis(max, count = 4) {
 
 // ---------- prices ----------
 // Each price applies from its date onwards; the first one also covers every earlier day.
-export function rateFor(prices, key) {
+// A price may have time bands (time-of-use tariffs): { from: 0-23, to: 1-24, rate }, the hours
+// from up to (not including) to; to at or before from wraps past midnight (22 to 6). Hours no
+// band covers use the price's own rate. Same rules as core.ps1.
+export function priceOn(prices, key) {
   if (!prices.length) return null;
-  let rate = prices[0].rate;
-  for (const p of prices) { if (p.from <= key) rate = p.rate; else break; }
-  return rate;
+  let price = prices[0];
+  for (const p of prices) { if (p.from <= key) price = p; else break; }
+  return price;
 }
-export function costOf(config, key, kwh) { const r = rateFor(config.prices, key); return r === null ? null : kwh * r; }
+export const inBand = (b, hour) => b.from < b.to ? hour >= b.from && hour < b.to : hour >= b.from || hour < b.to;
+export const hasBands = p => !!(p && p.bands && p.bands.length);
+// Price per kWh on a day, at an hour (0-23) when given; without an hour, the base rate.
+export function rateFor(prices, key, hour = -1) {
+  const p = priceOn(prices, key);
+  if (!p) return null;
+  if (hour >= 0 && hasBands(p)) for (const b of p.bands) if (inBand(b, hour)) return b.rate;
+  return p.rate;
+}
+export function costOf(config, key, kwh, hour = -1) { const r = rateFor(config.prices, key, hour); return r === null ? null : kwh * r; }
+export const fmtHour = h => pad(h % 24) + ':00';
+// The rate for each hour of a day, 0-23.
+export const dayRates = (prices, key) => Array.from({ length: 24 }, (_, h) => rateFor(prices, key, h));
+// The next hour (1-24 hours on, as 0-23) at which the price changes; null if it never does.
+export function nextChange(prices, key, hour) {
+  const r = dayRates(prices, key);
+  for (let i = 1; i < 24; i++) if (r[(hour + i) % 24] !== r[hour]) return (hour + i) % 24;
+  return null;
+}
 export const hasPrice = config => config.prices.length > 0;
 export const money = (config, x) => fmtMoney(config.currency, x);
 export const co2 = (config, kwh) => config.co2KgPerKWh > 0 ? kwh * config.co2KgPerKWh : null;
+
+// ---------- wall meter calibration ----------
+// The estimate has two figures it can't measure: the CPU's power at full load, and the rest of
+// the system. Two readings from a plug-in wall meter, with only the PC plugged into it, fix both:
+// one with the PC idle and one with the CPU busy, each paired with the app's own reading (CPU
+// load and GPU watts) at the same moment. With
+//   wall x efficiency = cpu + gpu + rest,   cpu = idleW + (maxW - idleW) x load
+// the two readings are two equations in maxW and rest. readings: { wall, cpuUtil (0-100), gpuW }
+// Gives { cpuMaxWatts, otherWatts, partsTooHigh } or { error }.
+export function calibrate(cfg, idle, busy) {
+  const eff = cfg.psuEfficiency, cpuIdle = cfg.cpuIdleWatts;
+  const loadGain = (busy.cpuUtil - idle.cpuUtil) / 100;
+  if (!(idle.wall > 0) || !(busy.wall > 0)) return { error: 'Enter both meter readings.' };
+  if (loadGain < 0.3) return { error: 'The CPU needs to be much busier for the second reading. Run a test that loads every core, such as Cinebench, then record again.' };
+  const cpuMax = cpuIdle + ((busy.wall - idle.wall) * eff - (busy.gpuW - idle.gpuW)) / loadGain;
+  const rest = idle.wall * eff - cpuIdle - (cpuMax - cpuIdle) * idle.cpuUtil / 100 - idle.gpuW;
+  if (!isFinite(cpuMax) || cpuMax < cpuIdle || cpuMax > 1000 || !(rest >= 0)) {
+    return { error: 'These readings don’t fit together. Check that only the PC is plugged into the meter and that each number was read while its step was running.' };
+  }
+  const partsW = (cfg.parts || []).reduce((a, p) => a + p.watts, 0);
+  const round1 = x => Math.round(x * 10) / 10;
+  return { cpuMaxWatts: round1(cpuMax), otherWatts: round1(Math.max(0, rest - partsW)), partsTooHigh: rest - partsW < 0 };
+}
 
 // ---------- bill periods ----------
 // A period starts on the day of billCycleStart (any past bill's start date) and lasts
@@ -105,18 +155,40 @@ export function cycleLabel(config, c) {
 export const periodWord = config => isCalendar(config) ? 'month' : 'bill period';
 
 // ---------- totals ----------
-export const emptyTotals = () => ({ days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0, idleH: 0, idleKWh: 0, idleCost: 0, mon: 0 });
+export const emptyTotals = () => ({ days: 0, on: 0, cpu: 0, gpu: 0, wall: 0, cost: 0, idleH: 0, idleKWh: 0, idleCost: 0, mon: 0, awakeH: 0, awakeKWh: 0, awakeCost: 0 });
 
-// Totals per bill period, keyed by period index. Cost uses each day's own price.
-export function cycleTotals(config, days) {
-  const cycles = new Map();
-  for (const [date, on, cpu, gpu, wall, idleH = 0, idleKWh = 0, mon = 0] of days) {
+// Hourly rows priced hour by hour (so time bands count): Map date -> { kwh, cost }.
+export function hourlyCosts(config, hours = []) {
+  const m = new Map();
+  if (!hasPrice(config)) return m;
+  for (const [date, hour, kwh] of hours) {
+    const d = m.get(date) || { kwh: 0, cost: 0 };
+    d.kwh += kwh; d.cost += costOf(config, date, kwh, hour);
+    m.set(date, d);
+  }
+  return m;
+}
+// Cost of a day: its hourly rows (from hourlyCosts), and anything they miss at the base rate.
+export function dayCost(config, date, wall, hourly) {
+  const base = costOf(config, date, 1);
+  if (base === null) return null;
+  const h = hourly && hourly.get(date);
+  return h ? h.cost + Math.max(0, wall - h.kwh) * base : wall * base;
+}
+
+// Totals per bill period, keyed by period index. Cost uses each day's own price, hour by hour
+// where hourly rows exist; idle (and awake) energy is priced at that day's average price.
+export function cycleTotals(config, days, hours = []) {
+  const cycles = new Map(), hourly = hourlyCosts(config, hours);
+  for (const [date, on, cpu, gpu, wall, idleH = 0, idleKWh = 0, mon = 0, awakeH = 0, awakeKWh = 0] of days) {
     const k = cycleIndex(config, parseKey(date));
     const t = cycles.get(k) || emptyTotals();
     t.days++; t.on += on; t.cpu += cpu; t.gpu += gpu; t.wall += wall;
-    t.idleH += idleH; t.idleKWh += idleKWh; t.mon += mon;
-    t.cost += costOf(config, date, wall) || 0;
-    t.idleCost += costOf(config, date, idleKWh) || 0;
+    t.idleH += idleH; t.idleKWh += idleKWh; t.mon += mon; t.awakeH += awakeH; t.awakeKWh += awakeKWh;
+    const cost = dayCost(config, date, wall, hourly) || 0;
+    t.cost += cost;
+    t.idleCost += wall > 0 ? idleKWh * cost / wall : 0;
+    t.awakeCost += wall > 0 ? awakeKWh * cost / wall : 0;
     cycles.set(k, t);
   }
   return cycles;
@@ -124,10 +196,11 @@ export function cycleTotals(config, days) {
 
 // Where the current period stands and where it's heading. The projection is the average per
 // calendar day so far (days the PC was off count as zero), from the period start or the first
-// day ever logged, whichever is later, and needs 3 days of data.
-export function currentPeriod(config, days, now = new Date()) {
+// day ever logged, whichever is later, and needs 3 days of data. The rest of the period is priced
+// at today's rate, or with time bands, at the average price paid so far.
+export function currentPeriod(config, days, now = new Date(), hours = []) {
   const c = cycleOf(config, now);
-  const t = cycleTotals(config, days).get(c.k) || emptyTotals();
+  const t = cycleTotals(config, days, hours).get(c.k) || emptyTotals();
   const firstLogged = days.length ? parseKey(days[0][0]) : now;
   const from = firstLogged > c.start ? firstLogged : c.start;
   const elapsed = Math.max(0, (now - from) / DAY_MS);
@@ -135,11 +208,66 @@ export function currentPeriod(config, days, now = new Date()) {
   let projKWh = null, projCost = null;
   if (elapsed >= 3) {
     projKWh = t.wall / elapsed * c.days;
-    const r = rateFor(config.prices, dateKey(now));
+    let r = rateFor(config.prices, dateKey(now));
+    if (hasBands(priceOn(config.prices, dateKey(now))) && t.wall > 0) r = t.cost / t.wall;
     if (r !== null) projCost = t.cost + Math.max(0, projKWh - t.wall) * r;
   }
   return { c, t, dayNo, projKWh, projCost };
 }
+
+// ---------- time away from the PC ----------
+// What a sleeping desktop draws at the wall, roughly.
+export const SLEEP_WATTS = 2;
+// "never", "after 30 minutes", "after 2 hours"
+export function sleepWords(min) {
+  if (min === 0) return 'never';
+  if (min < 60) return 'after ' + plural(Math.round(min), 'minute');
+  const h = Math.round(min / 6) / 10;
+  return 'after ' + (Number.isInteger(h) ? plural(h, 'hour') : h + ' hours');
+}
+// Idle time in a period's totals, and what sleep would have saved. sleep (Windows' "sleep after",
+// in minutes; 0 = never, null = unknown) gives the advice: 'never' | 'late' (over an hour) | 'ok'
+// | null. The saving is "up to": the idle energy, less what the PC would draw asleep, for every
+// idle hour; each idle stretch's first minutes before sleep would still be spent.
+export function idleInsight(config, t, sleep) {
+  const share = t.wall > 0 ? t.idleKWh / t.wall : 0;
+  const advice = sleep === null || sleep === undefined ? null : sleep === 0 ? 'never' : sleep > 60 ? 'late' : 'ok';
+  const saveKWh = Math.max(0, t.idleKWh - t.idleH * SLEEP_WATTS / 1000);
+  const rate = t.idleKWh > 0 ? t.idleCost / t.idleKWh : 0;
+  return {
+    idleH: t.idleH, idleKWh: t.idleKWh, idleCost: t.idleCost, share,
+    awakeH: t.awakeH, awakeKWh: t.awakeKWh, awakeCost: t.awakeCost,
+    advice, saveKWh, saveCost: hasPrice(config) ? saveKWh * rate : null,
+  };
+}
+
+// ---------- apps ----------
+// Energy per app over the days from..to (date keys, to exclusive), biggest first:
+// { apps: [{ name, cpu, gpu, kwh, cost }], appsKWh, pcKWh }. An app's cost is its energy at that
+// day's average price (what the day cost / the energy the PC drew). pcKWh is everything the PC
+// drew over the same days; the difference is the base draw, which no app caused.
+export function appTotals(config, days, hours, appDays, from, to) {
+  const priced = hasPrice(config), hourly = hourlyCosts(config, hours), rate = new Map();
+  let pcKWh = 0;
+  for (const [date, , , , wall] of days) {
+    if (date < from || date >= to) continue;
+    pcKWh += wall;
+    if (priced && wall > 0) rate.set(date, dayCost(config, date, wall, hourly) / wall);
+  }
+  const m = new Map();
+  for (const [date, name, cpu, gpu] of appDays) {
+    if (date < from || date >= to) continue;
+    const t = m.get(name) || { name, cpu: 0, gpu: 0, kwh: 0, cost: 0 };
+    t.cpu += cpu; t.gpu += gpu; t.kwh += cpu + gpu;
+    if (priced) t.cost += (cpu + gpu) * (rate.has(date) ? rate.get(date) : rateFor(config.prices, date) || 0);
+    m.set(name, t);
+  }
+  const apps = [...m.values()].sort((a, b) => b.kwh - a.kwh);
+  return { apps, appsKWh: apps.reduce((a, t) => a + t.kwh, 0), pcKWh };
+}
+// Where an app's energy mostly went: 'gpu' or 'cpu' (70 % or more), else 'both'. For a game or a
+// benchmark this hints at what limits it.
+export const appLean = t => t.kwh <= 0 ? 'both' : t.gpu / t.kwh >= 0.7 ? 'gpu' : t.cpu / t.kwh >= 0.7 ? 'cpu' : 'both';
 
 // 'ok' | 'warn' (heading over) | 'over' | null (no budget)
 export function budgetState(budget, cost, projCost) {
@@ -197,15 +325,36 @@ export function histSummary(days, hist, now = new Date()) {
 }
 
 // ---------- games ----------
-// A session counts on the day it started, and its cost uses that day's price.
-export const sessCost = (config, s) => costOf(config, s[1].slice(0, 10), s[4]);
+// A session counts on the day it started, and its cost uses the price at the hour it started.
+export const sessCost = (config, s) => costOf(config, s[1].slice(0, 10), s[4], +s[1].slice(11, 13));
+
+// What held a game back, from load figures in hours (a session's, or several added up): the
+// time with a reading, the time the graphics card was flat out, and the time one processor core
+// was instead. gpuUse / coreUse are the averages (%). null with under a minute of readings
+// (older sessions, or no graphics card read). kind: 'gpu' | 'cpu' | 'capped' (neither flat out: a
+// frame-rate cap or V-Sync, or a light game) when it held for at least half the time, else 'mixed'.
+export function limitOf(meas, gpu, cpu, gpuUse, coreUse) {
+  if (!(meas >= 1 / 60)) return null;
+  const shares = { gpu: gpu / meas, cpu: cpu / meas, capped: Math.max(0, meas - gpu - cpu) / meas };
+  const top = Object.keys(shares).reduce((a, k) => (shares[k] > shares[a] ? k : a), 'gpu');
+  return { kind: shares[top] >= 0.5 ? top : 'mixed', ...shares, gpuUse, coreUse };
+}
+// A session row: [game, start, end, hours, kWh, measuredH, gpuLimitedH, cpuLimitedH, avgGpuUse, avgTopCoreUse]
+export const sessLimit = s => (s.length >= 10 ? limitOf(s[5], s[6], s[7], s[8], s[9]) : null);
+export const LIMIT_WORDS = { gpu: 'Graphics card', cpu: 'Processor', capped: 'Frame cap or light load', mixed: 'Mixed' };
+// "Graphics card flat out 72% of the time, processor 10%, neither 18%. Average use: graphics card 91%, busiest core 64%."
+export function limitText(l) {
+  const p = x => Math.round(x * 100) + '%';
+  return 'Graphics card flat out ' + p(l.gpu) + ' of the time, processor ' + p(l.cpu) + ', neither ' + p(l.capped) +
+    '. Average use: graphics card ' + Math.round(l.gpuUse) + '%, busiest processor core ' + Math.round(l.coreUse) + '%.';
+}
 
 // One entry per game, played or installed: { name, hours, kwh, cost, sessions, last, source,
-// installed, playing, avgW, costPerHour }. Most played first; games not played yet come last.
+// installed, playing, avgW, costPerHour, limit }. Most played first; games not played yet come last.
 export function gameTotals(config, games) {
   const m = new Map();
   const get = name => {
-    if (!m.has(name)) m.set(name, { name, hours: 0, kwh: 0, cost: 0, sessions: 0, last: null, source: null });
+    if (!m.has(name)) m.set(name, { name, hours: 0, kwh: 0, cost: 0, sessions: 0, last: null, source: null, load: [0, 0, 0, 0, 0] });
     return m.get(name);
   };
   for (const g of games.installed) get(g.name).source = g.source;
@@ -213,10 +362,14 @@ export function gameTotals(config, games) {
     const t = get(s[0]);
     t.hours += s[3]; t.kwh += s[4]; t.cost += sessCost(config, s) || 0; t.sessions++;
     if (!t.last || s[2] > t.last) t.last = s[2];
+    if (s.length >= 10) { const l = t.load; l[0] += s[5]; l[1] += s[6]; l[2] += s[7]; l[3] += s[8] * s[5]; l[4] += s[9] * s[5]; }
   }
   const installed = new Set(games.installed.map(g => g.name)), playing = new Set(games.playing);
   const list = [...m.values()];
   for (const t of list) {
+    const [meas, gpu, cpu, gpuSum, coreSum] = t.load;
+    t.limit = limitOf(meas, gpu, cpu, meas > 0 ? gpuSum / meas : 0, meas > 0 ? coreSum / meas : 0);
+    delete t.load;
     t.installed = installed.has(t.name);
     t.playing = playing.has(t.name);
     t.avgW = t.hours > 0 ? t.kwh * 1000 / t.hours : null;

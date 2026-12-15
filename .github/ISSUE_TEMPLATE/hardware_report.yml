@@ -1,0 +1,60 @@
+name: Graphics card report
+description: Tell us how the logger reads your graphics card (AMD support is new and needs reports)
+title: "GPU report: "
+labels: ["hardware-support", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks! AMD graphics cards are read through the AMD driver, and that hasn't been tried on many cards yet. A report helps whether it works or not.
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: How does it read your card?
+      options:
+        - It works, and the figure looks right
+        - It finds the card, but the figure looks wrong
+        - It doesn't find my card (the GPU reads 0 W)
+    validations:
+      required: true
+
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card and driver version
+      description: The driver version is in AMD Software > Settings > System (or NVIDIA App).
+      placeholder: Radeon RX 7800 XT, Adrenalin 24.12.1
+    validations:
+      required: true
+
+  - type: textarea
+    id: compare
+    attributes:
+      label: What the dashboard shows, and what another tool shows
+      description: At idle and in a game if you can, from Settings > Your PC (Graphics card) and from AMD Software's overlay, HWiNFO (GPU Power / Total Board Power) or a wall meter.
+      placeholder: |
+        Idle: dashboard 12 W, HWiNFO 14 W
+        In a game: dashboard 205 W, HWiNFO 240 W
+    validations:
+      required: false
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Log lines
+      description: |
+        The lines starting with `AMD graphics:` from `%LocalAppData%\PC Power Usage\data\logger.log` (paste that path into File Explorer's address bar to find it). They're written each time the logger starts.
+      render: text
+      placeholder: "AMD graphics: AMD Radeon RX 7800 XT: reading power, now 18 W, 2% busy"
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: Shown in Settings > App, or the commit if you run it from a git checkout (`git log -1 --format=%h`).
+      placeholder: "1.1.0"
+    validations:
+      required: true
