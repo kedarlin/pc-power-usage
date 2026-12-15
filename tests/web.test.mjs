@@ -304,4 +304,31 @@ await test('the current session of a running game', () => {
   assert.equal(L.currentSession(games, 'Nope', now), null);
 });
 
+// ---- what held a game back ----
+await test('what held a game back: the one that held at least half the time, else mixed', () => {
+  const l = L.limitOf(1, 0.72, 0.1, 91, 64);
+  assert.equal(l.kind, 'gpu');
+  assert.equal(Math.round(l.capped * 100), 18);
+  assert.equal(L.limitText(l), 'Graphics card flat out 72% of the time, processor 10%, neither 18%. Average use: graphics card 91%, busiest processor core 64%.');
+  assert.equal(L.limitOf(1, 0.1, 0.6, 70, 95).kind, 'cpu');
+  assert.equal(L.limitOf(1, 0.1, 0.1, 40, 50).kind, 'capped');
+  assert.equal(L.limitOf(1, 0.4, 0.4, 80, 90).kind, 'mixed');
+  assert.equal(L.limitOf(0.01, 0.01, 0, 99, 50), null);              // under a minute of readings
+  assert.equal(L.sessLimit(['Old', '2026-10-15T20:00:00', '2026-10-15T22:00:00', 2, 0.5]), null);   // an older row
+});
+await test('a game\'s limit adds up its sessions, weighted by measured time', () => {
+  const g = {
+    installed: [], playing: [], sessions: [
+      ['Shooter', '2026-11-01T20:00:00', '2026-11-01T22:00:00', 2, 0.6, 2, 1.8, 0, 98, 60],
+      ['Shooter', '2026-11-02T20:00:00', '2026-11-02T21:00:00', 1, 0.3, 1, 0, 0.9, 70, 96],
+      ['Shooter', '2026-11-03T20:00:00', '2026-11-03T21:00:00', 1, 0.3],          // before limits were recorded
+    ],
+  };
+  const t = L.gameTotals(config(), g)[0];
+  assert.equal(t.limit.kind, 'gpu');                                  // 1.8 of 3 measured hours
+  assert.equal(Math.round(t.limit.gpu * 100), 60);
+  assert.equal(Math.round(t.limit.gpuUse * 10) / 10, 88.7);           // (98 x 2 + 70 x 1) / 3
+  assert.equal(L.gameTotals(config(), games).find(x => x.name === 'Racer').limit, null);
+});
+
 console.log(`${passed} passed, ${process.exitCode ? 'some' : 0} failed`);

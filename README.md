@@ -22,8 +22,9 @@ a live dashboard in its own window, or in your browser at **http://localhost:478
 - A **History** view with a calendar of every day, month and year totals, and a button that
   turns a month or year into an Instagram-story image.
 - A **Games** page: games are found automatically from Steam, Epic, GOG, Xbox, Ubisoft and EA,
-  plus any folders you add. It shows the hours each game has been running, its sessions and the
-  electricity it used. Records stay after you delete a game.
+  plus any folders you add. It shows the hours each game has been running, its sessions, the
+  electricity it used, and whether the graphics card or the processor held it back. Records stay
+  after you delete a game.
 - An **Apps** page: which programs the power goes to, right now and per day, split into
   processor and graphics card, so you can see whether a game or benchmark leans on one or the other.
 - Set your electricity price and the dashboard shows your **bill building up live** for your
@@ -343,6 +344,23 @@ How it decides what counts:
 Sessions are kept in `data\game-sessions.csv`, saved every 30 s like everything else. Play time
 before you set this up can't be recovered: Windows doesn't record how long programs ran.
 
+### What held a game back
+
+Each session, and each game overall, shows what set the pace while it ran (**Held back by** on
+the Games page; hover it for the figures). At every reading while a game runs, the logger looks
+at how busy the graphics card is (from the NVIDIA driver, in the same call as its power) and
+how busy the **busiest processor core** is:
+
+| Reading | Counts as |
+|---|---|
+| graphics card at 95% or more | **Graphics card**: it's flat out, so a faster card would give more frames |
+| else one core at 75% or more | **Processor**: games lean on one main thread, so one busy core holds them back even when the total CPU figure looks low. (Windows moves a busy thread between cores, so even a flat-out thread reads 77-100% per reading, hence 75%) |
+| neither | **Frame cap or light load**: a frame-rate cap, V-Sync, or a game that doesn't push the PC |
+
+The one that held for at least half the time is shown, or **Mixed**. It's a rough hint for
+people who tune or benchmark their games, not a measurement of frame times, and it needs an
+NVIDIA card. Sessions recorded before this was added show no verdict.
+
 ## Apps: power per program
 
 The **Apps** page shows which programs the power goes to: the busiest ones right now, and each
@@ -538,7 +556,7 @@ The folder holds:
 |---|---|
 | `data\daily.csv` | one row per day: `Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh,AwakeHours,AwakeKWh` (awake: idle with the graphics card busy, part of idle) |
 | `data\hourly.csv` | one row per hour the PC was on: `Date,Hour,WallKWh` (for the hour-of-day chart) |
-| `data\game-sessions.csv` | one row per game session: `Game,Start,End,Hours,WallKWh` (only once a game has been played) |
+| `data\game-sessions.csv` | one row per game session: `Game,Start,End,Hours,WallKWh,MeasuredHours,GpuLimitedHours,CpuLimitedHours,AvgGpuUse,AvgTopCoreUse` (only once a game has been played; see [What held a game back](#what-held-a-game-back). Older rows with only the first five columns still load) |
 | `data\apps.csv` | energy per app per day: `Date,App,CpuWh,GpuWh` (watt-hours at the wall, above idle; kept for 400 days) |
 | `data\alerts.txt` | budget alerts already sent, so they aren't repeated |
 | `data\logger.log` | start/stop and error messages; at 1 MB it's moved to `logger.old.log` |

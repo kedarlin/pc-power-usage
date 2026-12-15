@@ -18,6 +18,10 @@
 
 $GameGapSeconds        = 120   # a game seen again within this continues the same session
 $GameMinSessionSeconds = 60    # shorter sessions don't count (a game that crashed straight away)
+$GpuLimitUtil          = 95    # graphics card this busy (%): it's what limits the game
+# Else the busiest processor core this busy (%): the processor limits it. Not 90 or more: Windows
+# moves a busy thread between cores, so one flat-out thread reads 77-100% per 5-second reading.
+$CpuLimitCoreUtil      = 75
 
 # Helpers that come with games but aren't the game. Crash reporters often have the same name in
 # several games (e.g. crs-handler.exe), so counting them could credit the wrong game.
@@ -282,19 +286,30 @@ function Get-LastSessions($Sessions) {
     $last
 }
 
+# What held a game back during one reading: 'gpu' when the graphics card is flat out, else 'cpu'
+# when one processor core is (games lean on one main thread, so the busiest core says more than
+# the total), else 'capped': neither was flat out, so a frame-rate cap or V-Sync, or a light game,
+# set the pace. Rough by nature: it's a hint, not a benchmark.
+function Get-LimitKind([double]$GpuUtil, [double]$TopCoreUtil) {
+    if ($GpuUtil -ge $GpuLimitUtil) { 'gpu' } elseif ($TopCoreUtil -ge $CpuLimitCoreUtil) { 'cpu' } else { 'capped' }
+}
+
 # Adds one sample (lasting $Seconds and using $Wh at the wall) to the running games' sessions.
+# $Load (optional, @{ GpuUtil; TopCore } in %) adds the reading to each session's load figures:
+# MeasSec (seconds with a reading), GpuSec / CpuSec (seconds limited by each), and the
+# time-weighted sums of GPU use and the busiest core's use, for their averages.
 # A game seen again within $GameGapSeconds of its last session continues it: a launcher handing
 # over to the game, or the logger restarting, doesn't start a new one. Time between samples where
 # the game wasn't seen isn't counted. When several games run at once each gets the time, and
 # they share the energy so the games never add up to more than the PC used.
 # Returns the games whose session just started.
-function Add-GameSample($Sessions, $Last, $Games, [DateTime]$Now, [double]$Seconds, [double]$Wh) {
+function Add-GameSample($Sessions, $Last, $Games, [DateTime]$Now, [double]$Seconds, [double]$Wh, $Load = $null) {
     $list = @($Games | Where-Object { $_ })
     $started = @()
     foreach ($g in $list) {
         $s = $Last[$g]
         if (-not $s -or ($Now - $s.End).TotalSeconds -gt $GameGapSeconds) {
-            $s = @{ Game = $g; Start = $Now.AddSeconds(-$Seconds); End = $Now; Sec = 0.0; Wh = 0.0 }
+            $s = New-GameSession $g $Now.AddSeconds(-$Seconds) $Now
             $Sessions[(Get-SessionKey $s)] = $s
             $Last[$g] = $s
             $started += $g
@@ -302,8 +317,22 @@ function Add-GameSample($Sessions, $Last, $Games, [DateTime]$Now, [double]$Secon
         $s.End = $Now
         $s.Sec += $Seconds
         $s.Wh += $Wh / $list.Count
+        if ($Load) {
+            $s.MeasSec += $Seconds
+            $s.GpuUtilSum += $Load.GpuUtil * $Seconds
+            $s.CoreSum += $Load.TopCore * $Seconds
+            switch (Get-LimitKind $Load.GpuUtil $Load.TopCore) {
+                'gpu' { $s.GpuSec += $Seconds }
+                'cpu' { $s.CpuSec += $Seconds }
+            }
+        }
     }
     $started
+}
+
+function New-GameSession([string]$Game, [DateTime]$Start, [DateTime]$End) {
+    @{ Game = $Game; Start = $Start; End = $End; Sec = 0.0; Wh = 0.0
+       MeasSec = 0.0; GpuSec = 0.0; CpuSec = 0.0; GpuUtilSum = 0.0; CoreSum = 0.0 }
 }
 
 # Sessions long enough to count, oldest first.
@@ -315,7 +344,9 @@ function Get-CountedSessions($Sessions) {
 # data\game-sessions.csv: one row per session. Game names can contain commas, so they're quoted
 # the way Excel does when needed.
 
-$GameSessionsHeader = 'Game,Start,End,Hours,WallKWh'
+# The last five columns (what limited the game) are newer: rows without them still load. The
+# averages are over MeasuredHours, the time with a reading (none without an NVIDIA card).
+$GameSessionsHeader = 'Game,Start,End,Hours,WallKWh,MeasuredHours,GpuLimitedHours,CpuLimitedHours,AvgGpuUse,AvgTopCoreUse'
 
 function ConvertTo-CsvField([string]$Text) {
     if ($Text -match '[",\r\n]') { '"' + $Text.Replace('"', '""') + '"' } else { $Text }
@@ -349,12 +380,15 @@ function ConvertFrom-GameSessionsCsv([string[]]$Lines) {
         try {
             $p = Split-CsvLine $line
             if ($p.Count -lt 5 -or $p[0] -eq '') { throw 'bad line' }
-            $s = @{
-                Game  = $p[0]
-                Start = [DateTime]::ParseExact($p[1], $GameTimeFormat, $Inv)
-                End   = [DateTime]::ParseExact($p[2], $GameTimeFormat, $Inv)
-                Sec   = [double]::Parse($p[3], $Inv) * 3600
-                Wh    = [double]::Parse($p[4], $Inv) * 1000
+            $s = New-GameSession $p[0] ([DateTime]::ParseExact($p[1], $GameTimeFormat, $Inv)) ([DateTime]::ParseExact($p[2], $GameTimeFormat, $Inv))
+            $s.Sec = [double]::Parse($p[3], $Inv) * 3600
+            $s.Wh  = [double]::Parse($p[4], $Inv) * 1000
+            if ($p.Count -ge 10) {
+                $s.MeasSec = [double]::Parse($p[5], $Inv) * 3600
+                $s.GpuSec  = [double]::Parse($p[6], $Inv) * 3600
+                $s.CpuSec  = [double]::Parse($p[7], $Inv) * 3600
+                $s.GpuUtilSum = [double]::Parse($p[8], $Inv) * $s.MeasSec
+                $s.CoreSum    = [double]::Parse($p[9], $Inv) * $s.MeasSec
             }
             $rows[(Get-SessionKey $s)] = $s
         } catch { $bad += $line }
@@ -367,9 +401,16 @@ function Format-GameSessionsCsv($Sessions) {
     [void]$sb.AppendLine($GameSessionsHeader)
     foreach ($s in (Get-CountedSessions $Sessions)) {
         [void]$sb.AppendLine((@((ConvertTo-CsvField $s.Game), $s.Start.ToString($GameTimeFormat, $Inv), $s.End.ToString($GameTimeFormat, $Inv),
-            (Num ($s.Sec / 3600) 4), (Num ($s.Wh / 1000) 5)) -join ','))
+            (Num ($s.Sec / 3600) 4), (Num ($s.Wh / 1000) 5)) + (Get-LoadFields $s) -join ','))
     }
     $sb.ToString()
+}
+
+# MeasuredHours, GpuLimitedHours, CpuLimitedHours, AvgGpuUse, AvgTopCoreUse, as text.
+function Get-LoadFields($s) {
+    $m = [double]$s.MeasSec
+    @((Num ($m / 3600) 4), (Num ([double]$s.GpuSec / 3600) 4), (Num ([double]$s.CpuSec / 3600) 4),
+      (Num $(if ($m -gt 0) { [double]$s.GpuUtilSum / $m } else { 0 }) 1), (Num $(if ($m -gt 0) { [double]$s.CoreSum / $m } else { 0 }) 1))
 }
 
 # ---- dashboard ----------------------------------------------------------------------------
@@ -377,7 +418,8 @@ function Format-GameSessionsCsv($Sessions) {
 # GET /api/games:
 #   {"folders":[{"path","full","found"}], "launchers":[{"id","name","enabled","games"}],
 #    "installed":[{"name","source"}], "ignored":[names], "playing":[names],
-#    "sessions":[[game, start, end, hours, kWh], ...]}  (times local, oldest first)
+#    "sessions":[[game, start, end, hours, kWh, measuredHours, gpuLimitedHours, cpuLimitedHours,
+#                 avgGpuUse, avgTopCoreUse], ...]}  (times local, oldest first)
 # $Cfg needs GamesFolders, GameLaunchers and GamesIgnored.
 function Format-GamesJson($Cfg, $Catalog, $Sessions, $Playing) {
     $folders = foreach ($f in $Cfg.GamesFolders) {
@@ -396,7 +438,7 @@ function Format-GamesJson($Cfg, $Catalog, $Sessions, $Playing) {
     $playing = foreach ($g in $Playing) { if ($g) { ConvertTo-JsonString $g } }
     $rows = foreach ($s in (Get-CountedSessions $Sessions)) {
         '[' + (ConvertTo-JsonString $s.Game) + ',"' + $s.Start.ToString($GameJsonTimeFormat, $Inv) + '","' +
-            $s.End.ToString($GameJsonTimeFormat, $Inv) + '",' + (Num ($s.Sec / 3600) 4) + ',' + (Num ($s.Wh / 1000) 5) + ']'
+            $s.End.ToString($GameJsonTimeFormat, $Inv) + '",' + (Num ($s.Sec / 3600) 4) + ',' + (Num ($s.Wh / 1000) 5) + ',' + ((Get-LoadFields $s) -join ',') + ']'
     }
     '{"folders":[' + (@($folders) -join ',') + '],"launchers":[' + (@($launchers) -join ',') + '],"installed":[' +
         (@($installed) -join ',') + '],"ignored":[' + (@($ignored) -join ',') + '],"playing":[' + (@($playing) -join ',') +
