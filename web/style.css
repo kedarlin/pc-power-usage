@@ -196,6 +196,12 @@ a.chip { text-decoration: none; }
 .delta.warn { color: var(--warning); }
 .note { color: var(--text-2); font-size: 13px; }
 .rows { margin-top: 16px; border-top: 1px solid var(--grid); padding-top: 6px; }
+
+/* plain-sentence insights, one short paragraph each */
+.insights p { margin: 0 0 10px; line-height: 1.55; color: var(--text-2); max-width: 75ch; }
+.insights p:last-child { margin-bottom: 0; }
+.insights b { color: var(--text-1); font-weight: 600; }
+.insights .pill { margin-right: 6px; vertical-align: 1px; }
 .rows .r { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 7px 0; color: var(--text-2); }
 .rows .r b { color: var(--text-1); font-weight: 500; font-variant-numeric: tabular-nums; text-align: right; }
 .rows .r .k { display: flex; align-items: center; gap: 8px; min-width: 0; }

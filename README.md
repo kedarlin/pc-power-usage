@@ -222,6 +222,19 @@ leaving it on overnight.
 Watching a video or a download without touching anything also counts as idle, so read it as
 "time nobody was at the keyboard", not "time wasted".
 
+**Time away from the PC** on the Bill page puts it in plain sentences: how long the PC sat
+idle this period and what that cost, and Windows' own "sleep after" setting (read from the
+active power plan, plugged in). If Windows is set to never sleep, or to sleep after more than
+an hour, it shows roughly how much a shorter sleep time would have saved. That's an upper
+bound: the first minutes of each idle stretch before sleep would still be spent.
+
+**Graphics card busy while you're away.** When nobody's at the PC, a graphics card should drop
+to its own idle draw. If it keeps drawing at least 40 W, and at least 3 times the lowest
+reading it has given, something is still running on it: a game left open in a menu, a render,
+a miner. The dashboard shows it live and adds it up per period. After 15 minutes of it, a
+Windows notification says so, once per time away (turn it off in **Settings > Your PC >
+Tracking**). This needs a GPU the logger can read (NVIDIA for now).
+
 ### The monitor
 
 The monitor has its own power plug, so it isn't part of the PC's estimate. To include it, set
@@ -339,6 +352,7 @@ falls back to its default.
 | `Budget` | `0` | budget per bill period for notifications; `0` = off |
 | `Co2KgPerKWh` | `0` | grid emission factor; `0` hides CO₂ |
 | `Theme` | `"auto"` | `auto` (light by day, dark when Windows is dark), `sand`, `sage` or `midnight` |
+| `GpuAwakeAlert` | `true` | a notification when the graphics card stays busy for 15 minutes while you're away |
 | `GameLaunchers` | all six | launchers to read games from: `steam`, `epic`, `gog`, `xbox`, `ubisoft`, `ea`; `[]` = none |
 | `GamesFolders` | `[]` | extra folders your games are installed in, one subfolder per game. See [Games](#games-play-time-per-game) |
 | `GamesIgnored` | `[]` | game names that are not tracked |
@@ -484,14 +498,14 @@ The folder holds:
 
 | File | What it is |
 |---|---|
-| `data\daily.csv` | one row per day: `Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh` |
+| `data\daily.csv` | one row per day: `Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh,AwakeHours,AwakeKWh` (awake: idle with the graphics card busy, part of idle) |
 | `data\hourly.csv` | one row per hour the PC was on: `Date,Hour,WallKWh` (for the hour-of-day chart) |
 | `data\game-sessions.csv` | one row per game session: `Game,Start,End,Hours,WallKWh` (only once a game has been played) |
 | `data\alerts.txt` | budget alerts already sent, so they aren't repeated |
 | `data\logger.log` | start/stop and error messages; at 1 MB it's moved to `logger.old.log` |
 
 The CSV files are saved every 30 s, so if the PC loses power or is shut down at most the
-last 30 seconds are lost. Older `daily.csv` files with only the first five columns still load.
+last 30 seconds are lost. Older `daily.csv` files with fewer columns still load; the missing ones count as 0.
 
 - **Safe saving:** each save writes a `.tmp` file first and then swaps it in, so a crash
   can't leave a half-written CSV. If a save is interrupted between the two steps, the next

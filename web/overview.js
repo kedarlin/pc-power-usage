@@ -73,6 +73,7 @@ export function Overview({ data, games }) {
         <div class="figure"><span class="hero">${n ? Math.round(n.wallW) : '–'}<small>W</small></span></div>
         <div class="note">${nowNote}</div>
         ${playing.length > 0 && html`<div style="margin-top:10px"><${Pill} kind="good">Playing ${playing.join(', ')}<//></div>`}
+        ${n && n.gpuAwake && html`<div style="margin-top:10px"><${Pill} kind="warn">Graphics card busy while you're away${n.awakeSec >= 60 ? ' · ' + fmtDur(n.awakeSec / 3600) : ''}<//></div>`}
         <${SegBar} parts=${parts} label=${parts.map(p => p.name + ' ' + fmtW(p.value)).join(', ')} />
         <${Rows} rows=${parts.map(p => [p.name, fmtW(p.value), p.color])} />
       <//>

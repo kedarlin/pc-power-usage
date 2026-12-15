@@ -97,6 +97,35 @@ await test('projection needs 3 days, then extends the daily average', () => {
   assert.equal(Math.round(p.projKWh), 30);                            // 3 kWh in 3 days, 30 days
   assert.equal(Math.round(p.projCost), 240);
 });
+// ---- time away from the PC ----
+await test('awake columns add up, and older rows without them still load', () => {
+  const c = config();
+  const rows = [['2026-11-01', 4, 0.2, 0.3, 1.0, 2, 0.3, 0, 0.5, 0.1], ['2026-11-02', 3, 0.2, 0.2, 2.0, 1, 0.2, 0]];
+  const t = L.cycleTotals(c, rows).get(L.cycleIndex(c, D(2026, 11, 1)));
+  assert.equal(t.awakeH, 0.5);
+  assert.equal(t.awakeKWh, 0.1);
+  assert.equal(Math.round(t.awakeCost * 100) / 100, 0.8);
+});
+await test('idle insight: share, sleep advice and the saving', () => {
+  const t = { ...L.emptyTotals(), wall: 10, idleH: 20, idleKWh: 2, idleCost: 16, awakeH: 1, awakeKWh: 0.15, awakeCost: 1.2 };
+  const x = L.idleInsight(config(), t, 0);
+  assert.equal(x.share, 0.2);
+  assert.equal(x.advice, 'never');
+  assert.equal(Math.round(x.saveKWh * 1000) / 1000, 1.96);           // 2 kWh less 20 h asleep at 2 W
+  assert.equal(Math.round(x.saveCost * 100) / 100, 15.68);           // at the 8 per kWh idle time cost
+  assert.equal(L.idleInsight(config(), t, 120).advice, 'late');
+  assert.equal(L.idleInsight(config(), t, 30).advice, 'ok');
+  assert.equal(L.idleInsight(config(), t, null).advice, null);
+  assert.equal(L.idleInsight(config({ prices: [] }), t, 0).saveCost, null);
+});
+await test('sleep setting in words', () => {
+  assert.equal(L.sleepWords(0), 'never');
+  assert.equal(L.sleepWords(1), 'after 1 minute');
+  assert.equal(L.sleepWords(30), 'after 30 minutes');
+  assert.equal(L.sleepWords(60), 'after 1 hour');
+  assert.equal(L.sleepWords(90), 'after 1.5 hours');
+  assert.equal(L.sleepWords(300), 'after 5 hours');
+});
 
 // ---- time-of-use prices ----
 // Peak 18:00-22:00 at 20, night 22:00-06:00 at 5, other hours at 10.
