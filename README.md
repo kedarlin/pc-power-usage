@@ -109,7 +109,7 @@ Windows already has.
 
   | Choice | Closing the window | **Exit** in the tray menu |
   |---|---|---|
-  | **Go to the tray, and keep tracking after Exit** | goes to the tray | closes the app; tracking carries on in the background until you sign out or shut down |
+  | **Go to the tray, and keep tracking after Exit** | goes to the tray | closes the app; tracking carries on in the background until you sign out or shut down. The tray menu also has **Stop tracking and exit** |
   | **Go to the tray, and stop tracking on Exit** (default) | goes to the tray | stops tracking and closes the app |
   | **Quit and stop tracking** | stops tracking and closes the app | stops tracking and closes the app |
 

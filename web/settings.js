@@ -551,7 +551,7 @@ function useDesktopApp() {
 // What closing the window does. Same ids as CloseActions in desktop\Program.cs.
 const CLOSE_ACTIONS = [
   { id: 'background', name: 'Go to the tray, and keep tracking after Exit',
-    note: 'Exit in the tray menu closes the app, but tracking carries on in the background until you sign out or shut down.' },
+    note: 'Exit in the tray menu closes the app, but tracking carries on in the background until you sign out or shut down. To stop it, choose Stop tracking and exit in the same menu.' },
   { id: 'tray', name: 'Go to the tray, and stop tracking on Exit',
     note: 'Exit in the tray menu stops tracking too. Nothing runs until you open the app again.' },
   { id: 'quit', name: 'Quit and stop tracking',

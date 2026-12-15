@@ -85,6 +85,8 @@ internal sealed class DesktopApp : ApplicationContext
     // What closing the window does; see CloseActions. Kept in app.json in the data folder.
     private string closeAction;
     private readonly ToolStripMenuItem exitItem = new();
+    // Only with "keep tracking after Exit": a way to stop tracking without changing the choice.
+    private readonly ToolStripMenuItem stopItem = new("Stop tracking and exit");
     private readonly ToolStripMenuItem closeMenu = new("When I close the window");
 
     // The three choices for closing the window, with their tray menu wording:
@@ -151,6 +153,8 @@ internal sealed class DesktopApp : ApplicationContext
         trayMenu.Items.Add(closeMenu);
         exitItem.Click += async (_, _) => await ExitAsync(stopTracking: closeAction != "background");
         trayMenu.Items.Add(exitItem);
+        stopItem.Click += async (_, _) => await ExitAsync(stopTracking: true);
+        trayMenu.Items.Add(stopItem);
         trayMenu.Items.Add(new ToolStripSeparator());
         ShowCloseAction();
         nowItem.Font = new Font(trayMenu.Font, FontStyle.Bold);
@@ -375,6 +379,7 @@ internal sealed class DesktopApp : ApplicationContext
         foreach (ToolStripMenuItem item in closeMenu.DropDownItems)
             item.Checked = (string)item.Tag! == closeAction;
         exitItem.Text = closeAction == "background" ? "Exit (tracking keeps running)" : "Exit and stop tracking";
+        stopItem.Visible = closeAction == "background";
     }
 
     // Reads the logger's latest reading for the tray menu. /api/now is a few dozen bytes, unlike
