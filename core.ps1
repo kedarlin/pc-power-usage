@@ -244,6 +244,89 @@ function Get-PeriodStatus($Days, $Cfg, [DateTime]$Now, $Hours = $null) {
     @{ Cycle = $c; WallKWh = $wall; Cost = $(if ($priced) { $cost } else { $null }); ProjCost = $proj }
 }
 
+# ---- per-app power --------------------------------------------------------------------------
+# Each reading's power above idle is shared between the apps that caused it: the CPU part by
+# each app's share of CPU time, the GPU part by its share of GPU engine use. The base draw (CPU
+# at idle, the graphics card's own idle draw, the other parts) isn't any one app's. Kept per day
+# as @{ 'yyyy-MM-dd|App name' = @{ CpuWh; GpuWh } }, in watt-hours at the wall.
+
+$AppsHeader = 'Date,App,CpuWh,GpuWh'
+$OtherApps = 'Other apps'
+$AppFoldWh = 0.5          # on past days, apps under this are added up as "Other apps"
+$AppNameMax = 60
+
+# An app's name as shown and stored: no commas (it's a CSV field), no control characters.
+function ConvertTo-AppName([string]$Name) {
+    $n = ($Name -replace '[\x00-\x1f,]', ' ' -replace '\s+', ' ').Trim()
+    if ($n.Length -gt $AppNameMax) { $n = $n.Substring(0, $AppNameMax).Trim() }
+    if ($n -eq '') { 'Unknown app' } else { $n }
+}
+
+# Shares $CpuWatts by $CpuUse and $GpuWatts by $GpuUse (hashtables app -> any amount of use,
+# e.g. CPU time). Returns @{ app = @{ Cpu = W; Gpu = W } }; nothing for no use or no watts.
+function Split-AppPower($CpuUse, $GpuUse, [double]$CpuWatts, [double]$GpuWatts) {
+    $out = @{}
+    foreach ($pair in @(@($CpuUse, $CpuWatts, 'Cpu'), @($GpuUse, $GpuWatts, 'Gpu'))) {
+        $use = $pair[0]; $watts = $pair[1]; $part = $pair[2]
+        if (-not $use -or $watts -le 0) { continue }
+        $sum = 0.0
+        foreach ($v in $use.Values) { if ($v -gt 0) { $sum += $v } }
+        if ($sum -le 0) { continue }
+        foreach ($app in @($use.Keys)) {
+            if ($use[$app] -le 0) { continue }
+            if (-not $out.ContainsKey($app)) { $out[$app] = @{ Cpu = 0.0; Gpu = 0.0 } }
+            $out[$app][$part] += $watts * $use[$app] / $sum
+        }
+    }
+    $out
+}
+
+function Add-AppEnergy($Apps, [string]$DateKey, $Split, [double]$Seconds) {
+    foreach ($app in @($Split.Keys)) {
+        $k = $DateKey + '|' + $app
+        if (-not $Apps.ContainsKey($k)) { $Apps[$k] = @{ CpuWh = 0.0; GpuWh = 0.0 } }
+        $Apps[$k].CpuWh += $Split[$app].Cpu * $Seconds / 3600
+        $Apps[$k].GpuWh += $Split[$app].Gpu * $Seconds / 3600
+    }
+}
+
+function ConvertFrom-AppsCsv([string[]]$Lines) {
+    $apps = @{}
+    $bad = @()
+    foreach ($line in @($Lines | Select-Object -Skip 1)) {
+        if ($line.Trim() -eq '') { continue }
+        $p = $line.Split(',')
+        try {
+            if ($p.Count -ne 4 -or -not (Test-DateKey $p[0]) -or $p[1].Trim() -eq '') { throw 'bad line' }
+            $apps[$p[0] + '|' + $p[1]] = @{ CpuWh = [double]::Parse($p[2], $Inv); GpuWh = [double]::Parse($p[3], $Inv) }
+        } catch { $bad += $line }
+    }
+    @{ Rows = $apps; Bad = $bad }
+}
+
+# Days before $KeepFrom are dropped. On days before $TodayKey, apps under $AppFoldWh are added
+# up as "Other apps", so the file stays small; today's apps stay as they are while they grow.
+function Format-AppsCsv($Apps, [string]$TodayKey, [string]$KeepFrom) {
+    $rows = @{}
+    foreach ($k in @($Apps.Keys)) {
+        $date = $k.Substring(0, 10)
+        if ($date -lt $KeepFrom) { continue }
+        $e = $Apps[$k]
+        $app = $k.Substring(11)
+        if ($date -lt $TodayKey -and $e.CpuWh + $e.GpuWh -lt $AppFoldWh) { $app = $OtherApps }
+        $key = $date + '|' + $app
+        if (-not $rows.ContainsKey($key)) { $rows[$key] = @{ CpuWh = 0.0; GpuWh = 0.0 } }
+        $rows[$key].CpuWh += $e.CpuWh; $rows[$key].GpuWh += $e.GpuWh
+    }
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.AppendLine($AppsHeader)
+    foreach ($key in ($rows.Keys | Sort-Object)) {
+        $r = $rows[$key]
+        [void]$sb.AppendLine($key.Substring(0, 10) + ',' + $key.Substring(11) + ',' + (Num $r.CpuWh 2) + ',' + (Num $r.GpuWh 2))
+    }
+    $sb.ToString()
+}
+
 # ---- graphics card busy while you're away --------------------------------------------------
 # While the PC is idle (no keyboard or mouse), a graphics card normally drops to its own idle
 # draw, the lowest reading it gives. If it keeps drawing well above that, something is still

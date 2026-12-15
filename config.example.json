@@ -16,6 +16,7 @@
   "Co2KgPerKWh": 0,
   "Theme": "auto",
   "GpuAwakeAlert": true,
+  "TrackApps": true,
   "GameLaunchers": ["steam", "epic", "gog", "xbox", "ubisoft", "ea"],
   "GamesFolders": [],
   "GamesIgnored": []

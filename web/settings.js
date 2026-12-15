@@ -444,6 +444,12 @@ function PcSettings({ data, refresh }) {
         <${Switch} on=${config.gpuAwakeAlert} label="Graphics card busy while you're away" disabled=${st.busy}
           onChange=${on => save({ gpuAwakeAlert: on })} />
       </div></div>`}
+      <div class="list"><div class="li">
+        <div class="grow"><b>Power per app</b>
+          <div class="note">Shares the power above idle between the programs using the processor and graphics card, for the Apps page. App names stay on this PC. Saves at once.</div></div>
+        <${Switch} on=${config.trackApps} label="Power per app" disabled=${st.busy}
+          onChange=${on => save({ trackApps: on })} />
+      </div></div>
 
       <${Calibration} data=${data} draft=${draft} apply=${r => { setDraft({ ...draft, cpuMaxWatts: String(r.cpuMaxWatts), otherWatts: String(r.otherWatts) }); setDirty(true); }} />
 

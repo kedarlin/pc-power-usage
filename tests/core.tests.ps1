@@ -160,6 +160,33 @@ Check 'daily.csv format' ($text.Trim() -split "`r?`n")[1] '2026-11-15,2.000,0.15
 $back = (ConvertFrom-DailyCsv ($text.Trim() -split "`r?`n")).Rows['2026-11-15']
 Check 'daily.csv round trip' "$($back.OnSec) $($back.WallWh) $($back.IdleSec) $($back.IdleWh) $($back.MonitorWh) $($back.AwakeSec) $($back.AwakeWh)" '7200 600 1800 80 40 900 50'
 
+# ---- per-app power ---------------------------------------------------------------------------
+
+Check 'app name: commas and control characters become spaces' (ConvertTo-AppName "Game, The`tSequel") 'Game The Sequel'
+Check 'app name: empty is Unknown app' (ConvertTo-AppName '  ') 'Unknown app'
+Check 'app name: cut to 60 characters' (ConvertTo-AppName ('x' * 80)).Length 60
+$sp = Split-AppPower @{ 'Chrome' = 300; 'Game' = 100; 'Gone' = 0 } @{ 'Game' = 90; 'Chrome' = 10 } 40 100
+Check 'CPU watts shared by CPU time' $sp['Chrome'].Cpu 30
+Check 'and the rest to the other app' $sp['Game'].Cpu 10
+Check 'GPU watts shared by GPU use' $sp['Game'].Gpu 90
+Check 'an app with no use gets nothing' $sp.ContainsKey('Gone') $false
+Check 'all the watts are shared out' ($sp['Chrome'].Cpu + $sp['Chrome'].Gpu + $sp['Game'].Cpu + $sp['Game'].Gpu) 140
+Check 'no power above idle: nothing shared' (Split-AppPower @{ 'A' = 5 } @{} 0 0).Count 0
+Check 'no GPU use: the GPU part is not shared' (Split-AppPower @{ 'A' = 5 } @{} 10 50)['A'].Gpu 0
+$apps = @{}
+Add-AppEnergy $apps '2026-12-14' $sp 3600
+Add-AppEnergy $apps '2026-12-14' (Split-AppPower @{ 'Tiny' = 1 } @{} 0.36 0) 1
+Add-AppEnergy $apps '2026-12-15' $sp 36
+Check 'energy adds up in watt-hours' $apps['2026-12-14|Game'].GpuWh 90
+Check 'a day per key' $apps['2026-12-15|Chrome'].CpuWh 0.3
+$atext = Format-AppsCsv $apps '2026-12-15' '2026-12-01'
+Check 'apps.csv: small apps on past days fold into Other apps' (($atext.Trim() -split "`r?`n") -join '|') 'Date,App,CpuWh,GpuWh|2026-12-14,Chrome,30.00,10.00|2026-12-14,Game,10.00,90.00|2026-12-14,Other apps,0.00,0.00|2026-12-15,Chrome,0.30,0.10|2026-12-15,Game,0.10,0.90'
+Check 'apps.csv: old days dropped' ((Format-AppsCsv $apps '2026-12-15' '2026-12-15').Trim() -split "`r?`n").Count 3
+$aback = ConvertFrom-AppsCsv ($atext.Trim() -split "`r?`n")
+Check 'apps.csv round trip' $aback.Rows['2026-12-14|Game'].GpuWh 90
+Check 'apps.csv rejects a line with an extra comma' (ConvertFrom-AppsCsv @('h', '2026-12-14,A,B,1,2')).Bad.Count 1
+Check 'apps.csv rejects a bad date' (ConvertFrom-AppsCsv @('h', '2026-13-14,A,1,2')).Bad.Count 1
+
 # ---- graphics card busy while you're away ---------------------------------------------------
 
 Check 'a card at its idle draw is not busy' (Test-GpuAwake 12 10) $false

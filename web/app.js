@@ -1,4 +1,4 @@
-// The dashboard: a sidebar with five pages. It asks the logger for fresh data every few seconds
+// The dashboard: a sidebar with six pages. It asks the logger for fresh data every few seconds
 // (/api/live and /api/games) and right away whenever a setting changes, in this tab or another.
 import { html, render, useState, useEffect, useCallback } from './vendor/preact-htm.js';
 import { Icon, channel } from './ui.js';
@@ -6,6 +6,7 @@ import { fmtTimeSec } from './lib.js';
 import { Overview } from './overview.js';
 import { Bill } from './bill.js';
 import { Games } from './games.js';
+import { Apps } from './apps.js';
 import { History } from './history.js';
 import { Settings } from './settings.js';
 
@@ -13,6 +14,7 @@ const PAGES = [
   { id: 'overview', name: 'Overview', icon: 'home', Page: Overview },
   { id: 'bill', name: 'Bill & budget', icon: 'receipt', Page: Bill },
   { id: 'games', name: 'Games', icon: 'game', Page: Games },
+  { id: 'apps', name: 'Apps', icon: 'apps', Page: Apps },
   { id: 'history', name: 'History', icon: 'calendar', Page: History },
   { id: 'settings', name: 'Settings', icon: 'sliders', Page: Settings },
 ];
