@@ -127,7 +127,7 @@ export function Overview({ data, games }) {
     <//>
 
     <p class="foot">
-      Estimates: GPU power is measured by the NVIDIA driver; CPU power is estimated from CPU usage between
+      Estimates: GPU power is measured by the graphics driver (NVIDIA or AMD); CPU power is estimated from CPU usage between
       ${' ' + cfg.cpuIdleWatts} W idle and ${cfg.cpuMaxWatts} W at full load; the rest of the system is taken as
       ${' ' + cfg.otherWatts} W and the power supply as ${Math.round(cfg.psuEfficiency * 100)}% efficient.
       ${cfg.monitorWatts > 0 ? ` The monitor counts as ${cfg.monitorWatts} W while you're at the PC. ` : ' The monitor is not included. '}

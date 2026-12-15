@@ -171,7 +171,7 @@ export function Games({ data, games }) {
       <p class="foot"><b>Held back by</b> is what set the pace while a game ran, from how busy the graphics card and the
         busiest processor core were at each reading: <b>Graphics card</b> when the card was flat out (95% or more),
         else <b>Processor</b> when one core nearly was (75% or more; games lean on one main thread, which Windows moves
-        between cores), else <b>Frame cap or light load</b>. The one that held at least half the time is shown, or <b>Mixed</b>. Hover for the figures. It needs an NVIDIA card,
+        between cores), else <b>Frame cap or light load</b>. The one that held at least half the time is shown, or <b>Mixed</b>. Hover for the figures. It needs an NVIDIA or AMD card,
         and it's a hint, not a benchmark.</p>
     <//>`;
 }
