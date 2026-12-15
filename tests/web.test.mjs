@@ -118,6 +118,37 @@ await test('idle insight: share, sleep advice and the saving', () => {
   assert.equal(L.idleInsight(config(), t, null).advice, null);
   assert.equal(L.idleInsight(config({ prices: [] }), t, 0).saveCost, null);
 });
+// ---- apps ----
+await test('per-app totals: summed over the range, priced at each day\'s average, biggest first', () => {
+  // Day 1 at 8 per kWh flat; day 2 has 4 kWh in an hour at 2 and nothing else, so its average is 2.
+  const c = config({ prices: [{ from: '', rate: 8, bands: [] }] });
+  const days = [['2026-12-01', 5, 0, 0, 2.0], ['2026-12-02', 5, 0, 0, 4.0], ['2026-11-30', 5, 0, 0, 9.0]];
+  const hours = [['2026-12-02', 13, 4.0]];
+  const c2 = config({ prices: [{ from: '', rate: 8, bands: [{ from: 13, to: 14, rate: 2 }] }] });
+  const appDays = [
+    ['2026-12-01', 'Game', 0.1, 0.9], ['2026-12-02', 'Game', 0.2, 1.8],
+    ['2026-12-01', 'Browser', 0.3, 0.1], ['2026-11-30', 'Old', 5, 0],
+  ];
+  const t = L.appTotals(c2, days, hours, appDays, '2026-12-01', '2026-12-03');
+  assert.deepEqual(t.apps.map(a => a.name), ['Game', 'Browser']);   // Nov 30 is outside the range
+  assert.equal(Math.round(t.apps[0].kwh * 100) / 100, 3);
+  assert.equal(Math.round(t.apps[0].cost * 100) / 100, 8 + 4);       // 1 kWh at 8, 2 kWh at 2
+  assert.equal(Math.round(t.appsKWh * 100) / 100, 3.4);
+  assert.equal(t.pcKWh, 6);
+  assert.equal(L.appTotals(c, days, [], appDays, '2026-12-01', '2026-12-02').apps[1].cost.toFixed(2), '3.20');
+  assert.equal(L.appTotals(config({ prices: [] }), days, [], appDays, '2026-12-01', '2026-12-03').apps[0].cost, 0);
+});
+await test('app energy in Wh until it reaches a kWh', () => {
+  assert.equal(L.fmtEnergy(0.00042), '0.4 Wh');
+  assert.equal(L.fmtEnergy(0.0354), '35 Wh');
+  assert.equal(L.fmtEnergy(1.2391), '1.24 kWh');
+});
+await test('which part of the PC an app mostly used', () => {
+  assert.equal(L.appLean({ kwh: 1, cpu: 0.2, gpu: 0.8 }), 'gpu');
+  assert.equal(L.appLean({ kwh: 1, cpu: 0.75, gpu: 0.25 }), 'cpu');
+  assert.equal(L.appLean({ kwh: 1, cpu: 0.5, gpu: 0.5 }), 'both');
+  assert.equal(L.appLean({ kwh: 0, cpu: 0, gpu: 0 }), 'both');
+});
 await test('sleep setting in words', () => {
   assert.equal(L.sleepWords(0), 'never');
   assert.equal(L.sleepWords(1), 'after 1 minute');
