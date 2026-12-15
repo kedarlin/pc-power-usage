@@ -411,6 +411,13 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .story-img { display: block; width: auto; max-width: 100%; max-height: 62vh; margin: 12px auto 4px; border-radius: 14px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3); }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 
+/* ---- a list of radio choices ---- */
+.choices { display: grid; gap: 8px; margin-top: 10px; }
+.choice { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; cursor: pointer; }
+.choice:has(input:checked) { border-color: var(--s-wall); background: color-mix(in srgb, var(--s-wall) 8%, var(--surface)); }
+.choice input { margin: 3px 0 0; accent-color: var(--s-wall); }
+.choice .note { display: block; margin-top: 2px; }
+
 /* ---- apps ---- */
 .lean { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 13px; }
 .lean::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--grid); }
