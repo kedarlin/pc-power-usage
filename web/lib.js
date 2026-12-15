@@ -21,6 +21,11 @@ export const pad = n => String(n).padStart(2, '0');
 export const dateKey = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 export const parseKey = k => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
 export const fmtW = w => Math.round(w) + ' W';
+// Small amounts in Wh, as an app's energy usually is: "0.4 Wh", "35 Wh", "1.24 kWh".
+export function fmtEnergy(kwh) {
+  const wh = kwh * 1000;
+  return wh < 1000 ? (wh < 10 ? wh.toFixed(1) : Math.round(wh)) + ' Wh' : fmtKWh(kwh) + ' kWh';
+}
 export function fmtKWh(x) { return x < 1 ? x.toFixed(3) : x < 10 ? x.toFixed(2) : x < 100 ? x.toFixed(1) : Math.round(x).toLocaleString('en'); }
 export function fmtDur(hours) {
   const mins = Math.round(hours * 60);
@@ -235,6 +240,34 @@ export function idleInsight(config, t, sleep) {
     advice, saveKWh, saveCost: hasPrice(config) ? saveKWh * rate : null,
   };
 }
+
+// ---------- apps ----------
+// Energy per app over the days from..to (date keys, to exclusive), biggest first:
+// { apps: [{ name, cpu, gpu, kwh, cost }], appsKWh, pcKWh }. An app's cost is its energy at that
+// day's average price (what the day cost / the energy the PC drew). pcKWh is everything the PC
+// drew over the same days; the difference is the base draw, which no app caused.
+export function appTotals(config, days, hours, appDays, from, to) {
+  const priced = hasPrice(config), hourly = hourlyCosts(config, hours), rate = new Map();
+  let pcKWh = 0;
+  for (const [date, , , , wall] of days) {
+    if (date < from || date >= to) continue;
+    pcKWh += wall;
+    if (priced && wall > 0) rate.set(date, dayCost(config, date, wall, hourly) / wall);
+  }
+  const m = new Map();
+  for (const [date, name, cpu, gpu] of appDays) {
+    if (date < from || date >= to) continue;
+    const t = m.get(name) || { name, cpu: 0, gpu: 0, kwh: 0, cost: 0 };
+    t.cpu += cpu; t.gpu += gpu; t.kwh += cpu + gpu;
+    if (priced) t.cost += (cpu + gpu) * (rate.has(date) ? rate.get(date) : rateFor(config.prices, date) || 0);
+    m.set(name, t);
+  }
+  const apps = [...m.values()].sort((a, b) => b.kwh - a.kwh);
+  return { apps, appsKWh: apps.reduce((a, t) => a + t.kwh, 0), pcKWh };
+}
+// Where an app's energy mostly went: 'gpu' or 'cpu' (70 % or more), else 'both'. For a game or a
+// benchmark this hints at what limits it.
+export const appLean = t => t.kwh <= 0 ? 'both' : t.gpu / t.kwh >= 0.7 ? 'gpu' : t.cpu / t.kwh >= 0.7 ? 'cpu' : 'both';
 
 // 'ok' | 'warn' (heading over) | 'over' | null (no budget)
 export function budgetState(budget, cost, projCost) {

@@ -24,6 +24,7 @@ $DataHome   = Get-DataHome   # settings and history; the file paths are set once
 $HistoryMs        = 30 * 60 * 1000  # live history kept for the dashboard chart
 $SaveEverySeconds = 30              # most that is lost if the PC loses power
 $HourlyDaysSent   = 70              # hourly totals sent to the dashboard (covers a 2-month bill)
+$AppDaysKept      = 400             # per-app totals kept in apps.csv
 $GameRescanMinutes = 30             # full rescan of the games folders; changes are noticed sooner
 
 function Write-Log([string]$Message) {
@@ -70,6 +71,7 @@ $DataDir    = Join-Path $DataHome 'data'
 $CsvPath    = Join-Path $DataDir 'daily.csv'
 $HourlyPath = Join-Path $DataDir 'hourly.csv'
 $GamesPath  = Join-Path $DataDir 'game-sessions.csv'
+$AppsPath   = Join-Path $DataDir 'apps.csv'
 $AlertsPath = Join-Path $DataDir 'alerts.txt'
 $LogPath    = Join-Path $DataDir 'logger.log'
 $OldLogPath = Join-Path $DataDir 'logger.old.log'
@@ -101,6 +103,7 @@ $DefaultConfig = [ordered]@{
     Co2KgPerKWh     = 0     # grid emission factor; 0 = don't show CO2
     Theme           = 'auto'  # dashboard colours: auto (follows Windows), sand, sage or midnight
     GpuAwakeAlert   = $true   # notify when the graphics card stays busy while you're away
+    TrackApps       = $true   # share the power out between the apps using it (apps.csv)
 }
 $Themes = @('auto', 'sand', 'sage', 'midnight')
 # Prices and Parts are lists (see core.ps1), and so are GamesFolders, GameLaunchers and
@@ -173,6 +176,7 @@ function Read-Config {
     if ($Themes -notcontains $cfg.Theme) { $cfg.Theme = 'auto' }
     # Only false (or "false") turns it off; [string]$false is "False".
     $cfg.GpuAwakeAlert = [string]$cfg.GpuAwakeAlert -ne 'false'
+    $cfg.TrackApps = [string]$cfg.TrackApps -ne 'false'
     $cfg
 }
 
@@ -216,6 +220,7 @@ function Write-Config($Cfg) {
         '  "Co2KgPerKWh": ' + (JsonNum $Cfg.Co2KgPerKWh) + ','
         '  "Theme": "' + $Cfg.Theme + '",'
         '  "GpuAwakeAlert": ' + $(if ($Cfg.GpuAwakeAlert) { 'true' } else { 'false' }) + ','
+        '  "TrackApps": ' + $(if ($Cfg.TrackApps) { 'true' } else { 'false' }) + ','
         '  "GamesFolders": [' + (@($Cfg.GamesFolders | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + '],'
         '  "GameLaunchers": [' + (@($Cfg.GameLaunchers | ForEach-Object { '"' + $_ + '"' }) -join ', ') + '],'
         '  "GamesIgnored": [' + (@($Cfg.GamesIgnored | ForEach-Object { ConvertTo-JsonString $_ }) -join ', ') + ']'
@@ -269,12 +274,17 @@ function Save-All {
     Save-DataFile $HourlyPath (Format-HourlyCsv $Hours)
     # No file until a game has been played, for people who don't use game tracking.
     if ($GameSessions.Count -or (Test-Path $GamesPath)) { Save-DataFile $GamesPath (Format-GameSessionsCsv $GameSessions) }
+    if ($Apps.Count -or (Test-Path $AppsPath)) {
+        $today = Get-Date
+        Save-DataFile $AppsPath (Format-AppsCsv $Apps (ConvertTo-DateKey $today) (ConvertTo-DateKey $today.AddDays(-$AppDaysKept)))
+    }
 }
 
 $Days  = Read-DataFile $CsvPath ${function:ConvertFrom-DailyCsv}
 $Hours = Read-DataFile $HourlyPath ${function:ConvertFrom-HourlyCsv}
 $GameSessions = Read-DataFile $GamesPath ${function:ConvertFrom-GameSessionsCsv}
 $LastSession  = Get-LastSessions $GameSessions
+$Apps = Read-DataFile $AppsPath ${function:ConvertFrom-AppsCsv}
 
 # ---- sensors ------------------------------------------------------------------------------
 
@@ -371,6 +381,116 @@ function Get-SleepAfterMinutes {
         $s = [PowerUsage.PowerPlan]::SleepAfterSeconds()
         if ($s -lt 0) { $null } else { [Math]::Round($s / 60, 1) }
     } catch { $null }
+}
+
+# ---- apps ---------------------------------------------------------------------------------
+# CPU time per process from the "Process" counters (every process, protected ones too) and
+# GPU engine use per process from the "GPU Engine" counters (Windows 10 1709 and later, any
+# graphics card). Each read takes a few milliseconds. Processes are grouped into apps by their
+# description ("Google Chrome"), or their name when they have none.
+
+$ProcCounters = $null; $GpuCounters = $null
+try { $ProcCounters = New-Object Diagnostics.PerformanceCounterCategory 'Process'; [void]$ProcCounters.ReadCategory() } catch { $ProcCounters = $null; Write-Log "per-app CPU use unavailable: $_" }
+try { $GpuCounters = New-Object Diagnostics.PerformanceCounterCategory 'GPU Engine'; [void]$GpuCounters.ReadCategory() } catch { $GpuCounters = $null; Write-Log "per-app GPU use unavailable: $_" }
+$PrevProcTicks = @{}      # process id -> CPU time at the last read
+$PrevGpuUse = $null       # the last read of 'Utilization Percentage'
+$AppLabels = @{}          # process name -> app name
+$AppsNow = @{}            # app -> @{ Cpu; Gpu } watts, smoothed, for the dashboard
+
+function Get-AppLabel([string]$Name, [int]$ProcId) {
+    if ($AppLabels.ContainsKey($Name)) { return $AppLabels[$Name] }
+    $label = $Name
+    # ImagePath is set up in the games section below, before the first sample is taken.
+    if ($ProcPathOk) {
+        try {
+            $path = [PowerUsage.Processes]::ImagePath($ProcId)
+            if ($path) {
+                $desc = [Diagnostics.FileVersionInfo]::GetVersionInfo($path).FileDescription
+                if ($desc -and $desc.Trim()) { $label = $desc }
+            }
+        } catch { }   # gone already: keep the process name
+    }
+    if ($label -ceq $label.ToLowerInvariant() -and $label.Length) { $label = $label.Substring(0, 1).ToUpperInvariant() + $label.Substring(1) }
+    $label = ConvertTo-AppName $label
+    $AppLabels[$Name] = $label
+    $label
+}
+
+# CPU and GPU use per app since the last call: @{ Cpu = @{ app = ticks }; Gpu = @{ app = % } }.
+function Get-AppUse {
+    $cpu = @{}; $gpu = @{}; $names = @{}
+    if ($ProcCounters) {
+        $data = $ProcCounters.ReadCategory()
+        $ids = $data['ID Process']; $times = $data['% Processor Time']
+        $seen = @{}
+        foreach ($inst in @($times.Keys)) {
+            if ($inst -eq '_Total' -or $inst -eq 'Idle' -or -not $ids.Contains($inst)) { continue }
+            $procId = [int]$ids[$inst].RawValue
+            $ticks = $times[$inst].RawValue
+            $names[$procId] = $inst -replace '#\d+$', ''
+            $seen[$procId] = $ticks
+            if ($PrevProcTicks.ContainsKey($procId)) {
+                $d = $ticks - $PrevProcTicks[$procId]
+                if ($d -gt 0) { $app = Get-AppLabel $names[$procId] $procId; $cpu[$app] = [double]$cpu[$app] + $d }
+            }
+        }
+        $script:PrevProcTicks = $seen
+    }
+    if ($GpuCounters) {
+        $use = $GpuCounters.ReadCategory()['Utilization Percentage']
+        if ($PrevGpuUse) {
+            # Like Task Manager: a process's GPU use is its busiest engine.
+            $byId = @{}
+            foreach ($inst in @($use.Keys)) {
+                if ($inst -notmatch '^pid_(\d+)_' -or -not $PrevGpuUse.Contains($inst)) { continue }
+                $v = [Diagnostics.CounterSample]::Calculate($PrevGpuUse[$inst].Sample, $use[$inst].Sample)
+                $procId = [int]$Matches[1]
+                if ($v -gt [double]$byId[$procId]) { $byId[$procId] = $v }
+            }
+            foreach ($procId in @($byId.Keys)) {
+                if (-not $names.ContainsKey($procId)) { continue }
+                $app = Get-AppLabel $names[$procId] $procId
+                $gpu[$app] = [double]$gpu[$app] + $byId[$procId]
+            }
+        }
+        $script:PrevGpuUse = $use
+    }
+    @{ Cpu = $cpu; Gpu = $gpu }
+}
+
+# Shares this reading's power above idle between the apps, at the wall (so with the power
+# supply's loss), and keeps a smoothed "right now" per app.
+function Add-AppSample([string]$DateKey, [double]$CpuW, $Gpu, [double]$Seconds) {
+    if (-not $cfg.TrackApps) { $script:AppsNow = @{}; return }
+    try {
+        $use = Get-AppUse
+        $cpuExtra = [Math]::Max(0, $CpuW - $cfg.CpuIdleWatts) / $cfg.PsuEfficiency
+        $gpuExtra = if ($null -eq $Gpu -or $null -eq $GpuFloorW) { 0.0 } else { [Math]::Max(0, $Gpu - $GpuFloorW) / $cfg.PsuEfficiency }
+        $split = Split-AppPower $use.Cpu $use.Gpu $cpuExtra $gpuExtra
+        Add-AppEnergy $Apps $DateKey $split $Seconds
+        $now = @{}
+        foreach ($app in @($split.Keys) + @($AppsNow.Keys)) {
+            if ($now.ContainsKey($app)) { continue }
+            $old = if ($AppsNow.ContainsKey($app)) { $AppsNow[$app] } else { @{ Cpu = 0.0; Gpu = 0.0 } }
+            $new = if ($split.ContainsKey($app)) { $split[$app] } else { @{ Cpu = 0.0; Gpu = 0.0 } }
+            $e = @{ Cpu = 0.6 * $old.Cpu + 0.4 * $new.Cpu; Gpu = 0.6 * $old.Gpu + 0.4 * $new.Gpu }
+            if ($e.Cpu + $e.Gpu -ge 0.2) { $now[$app] = $e }
+        }
+        $script:AppsNow = $now
+        Clear-Problem 'apps' 'per-app power working again'
+    } catch { Write-Problem 'apps' "per-app power failed: $_" }
+}
+
+# /api/apps: { now: [[app, cpuW, gpuW], ...] biggest first, days: [[date, app, cpuKWh, gpuKWh], ...] }
+function Get-AppsJson {
+    $now = @($AppsNow.Keys | Sort-Object { -($AppsNow[$_].Cpu + $AppsNow[$_].Gpu) } | Select-Object -First 10 | ForEach-Object {
+        '[' + (ConvertTo-JsonString $_) + ',' + (Num $AppsNow[$_].Cpu 1) + ',' + (Num $AppsNow[$_].Gpu 1) + ']' })
+    $cutoff = ConvertTo-DateKey (Get-Date).AddDays(-$HourlyDaysSent)
+    $days = foreach ($k in ($Apps.Keys | Sort-Object)) {
+        if ($k.Substring(0, 10) -lt $cutoff) { continue }
+        '["' + $k.Substring(0, 10) + '",' + (ConvertTo-JsonString $k.Substring(11)) + ',' + (Num ($Apps[$k].CpuWh / 1000) 5) + ',' + (Num ($Apps[$k].GpuWh / 1000) 5) + ']'
+    }
+    '{"tracking":' + (JsonBool $cfg.TrackApps) + ',"now":[' + ($now -join ',') + '],"days":[' + (@($days) -join ',') + ']}'
 }
 
 # ---- games --------------------------------------------------------------------------------
@@ -540,6 +660,7 @@ function Add-Sample {
         # One notification per time away: it can come again once you've been back.
         if (-not $idle) { $script:AwakeAlerted = $false }
     }
+    Add-AppSample $key $cpuW $gpu $dt
     $hourKey = $key + ' ' + $now.ToString('HH', $Inv)
     $Hours[$hourKey] = [double]$Hours[$hourKey] + $wallWh
 
@@ -596,7 +717,7 @@ function Get-LiveJson {
                   '{"from":"' + $_.From + '","rate":' + (JsonNum $_.Rate) + ',"bands":[' + ($bands -join ',') + ']}' }) -join ',') + ']' +
               ',"billCycleStart":"' + $cfg.BillCycleStart + '","billCycleMonths":' + $cfg.BillCycleMonths +
               ',"budget":' + (JsonNum $cfg.Budget) + ',"co2KgPerKWh":' + (JsonNum $cfg.Co2KgPerKWh) + ',"theme":"' + $cfg.Theme + '"' +
-              ',"gpuAwakeAlert":' + (JsonBool $cfg.GpuAwakeAlert) + ',"sleepAfterMin":' + $(if ($null -eq $sleepMin) { 'null' } else { JsonNum $sleepMin }) + '}'
+              ',"gpuAwakeAlert":' + (JsonBool $cfg.GpuAwakeAlert) + ',"trackApps":' + (JsonBool $cfg.TrackApps) + ',"sleepAfterMin":' + $(if ($null -eq $sleepMin) { 'null' } else { JsonNum $sleepMin }) + '}'
     $history = '{"t":' + (ConvertTo-JsonArray $histT 0) + ',"cpu":' + (ConvertTo-JsonArray $histCpu 1) +
                ',"gpu":' + (ConvertTo-JsonArray $histGpu 1) + ',"wall":' + (ConvertTo-JsonArray $histWall 1) + '}'
     # days rows: [date, onHours, cpuKWh, gpuKWh, wallKWh, idleHours, idleKWh, monitorKWh, awakeHours, awakeKWh]
@@ -711,6 +832,10 @@ function Save-Settings($Context) {
             $new.GameLaunchers = @($GameLaunchers.Keys | Where-Object { $on -contains $_ })
         }
         if ($sent -contains 'gamesIgnored') { $new.GamesIgnored = @(ConvertTo-GameNameList $in.gamesIgnored) }
+        if ($sent -contains 'trackApps') {
+            if ($in.trackApps -isnot [bool]) { throw 'trackApps must be true or false' }
+            $new.TrackApps = $in.trackApps
+        }
         if ($sent -contains 'gpuAwakeAlert') {
             if ($in.gpuAwakeAlert -isnot [bool]) { throw 'gpuAwakeAlert must be true or false' }
             $new.GpuAwakeAlert = $in.gpuAwakeAlert
@@ -771,6 +896,7 @@ function Invoke-Request($Context) {
         switch ($path) {
             '/api/live'     { Send-Response $Context (Get-LiveJson) 'application/json; charset=utf-8' }
             '/api/now'      { Send-Response $Context (Get-NowJson) 'application/json; charset=utf-8' }
+            '/api/apps'     { Send-Response $Context (Get-AppsJson) 'application/json; charset=utf-8' }
             '/api/games'    {
                 $playing = if ($Live) { $Live.Playing } else { @() }
                 Send-Response $Context (Format-GamesJson $cfg $GameCatalog $GameSessions $playing) 'application/json; charset=utf-8'

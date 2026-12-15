@@ -16,14 +16,16 @@ a live dashboard in its own window, or in your browser at **http://localhost:478
 
 - Runs quietly in the background from sign-in, in the Windows tray, with no admin rights.
   The scripts on their own need nothing beyond what ships with Windows.
-- A sidebar dashboard with five pages: **Overview**, **Bill & budget**, **Games**, **History**
-  and **Settings**, in four colour themes (or automatic light/dark).
+- A sidebar dashboard with six pages: **Overview**, **Bill & budget**, **Games**, **Apps**,
+  **History** and **Settings**, in four colour themes (or automatic light/dark).
 - Shows live watts, a 30-minute chart, per-day and hour-of-day totals.
 - A **History** view with a calendar of every day, month and year totals, and a button that
   turns a month or year into an Instagram-story image.
 - A **Games** page: games are found automatically from Steam, Epic, GOG, Xbox, Ubisoft and EA,
   plus any folders you add. It shows the hours each game has been running, its sessions and the
   electricity it used. Records stay after you delete a game.
+- An **Apps** page: which programs the power goes to, right now and per day, split into
+  processor and graphics card, so you can see whether a game or benchmark leans on one or the other.
 - Set your electricity price and the dashboard shows your **bill building up live** for your
   real billing period (monthly or every 2 months), with a projection for the whole period.
 - Helps you **save money**: shows what the PC costs while nobody's using it, and sends a
@@ -51,8 +53,11 @@ a live dashboard in its own window, or in your browser at **http://localhost:478
   installed at system level.
 - **Game tracking only looks at your games.** The logger reads the game lists the launchers keep
   on this PC (files and registry entries) and your games folders, then checks the names of
-  running programs against the programs of those games. It records nothing about any other
-  program.
+  running programs against the programs of those games.
+- **Per-app power stays on this PC too.** For the Apps page the logger reads how busy each
+  running program keeps the processor and graphics card (Windows' own counters, the same ones
+  Task Manager shows) and keeps the program names with their daily energy in `data\apps.csv`.
+  Turn it off in **Settings > Your PC** and nothing more is recorded.
 - **Only this PC can open the dashboard.** The logger refuses every request that doesn't come
   from this PC, and Windows Firewall blocks incoming connections to its port as well.
 - **Notifications are local too.** Budget alerts are ordinary Windows notifications, shown by
@@ -328,6 +333,27 @@ How it decides what counts:
 Sessions are kept in `data\game-sessions.csv`, saved every 30 s like everything else. Play time
 before you set this up can't be recovered: Windows doesn't record how long programs ran.
 
+## Apps: power per program
+
+The **Apps** page shows which programs the power goes to: the busiest ones right now, and each
+app's energy and cost for today, the last 7 days or the bill period.
+
+- **How it's shared out.** Every reading, the power above idle is split between the programs
+  that caused it: the processor's share by each program's CPU time, the graphics card's share by
+  each program's use of the graphics card (its busiest engine, as in Task Manager). Processes
+  are grouped by the description in their program file ("Google Chrome"), or by name.
+- **The base draw isn't anyone's.** The processor and graphics card at idle, the other parts,
+  the monitor and the power supply's loss on those are what the PC uses just being on. The
+  page shows it as its own slice, so apps add up to less than the PC's total.
+- **Processor or graphics card.** Each app is marked *Mostly processor*, *Mostly graphics card*
+  or *Both* (70 % or more of its energy on one side). For a game, *Mostly processor* can mean
+  the processor is what holds it back.
+- **Cost** is each app's energy at that day's average price, so it follows your time-of-day
+  prices too.
+- It's an estimate on top of an estimate: the split is as good as the CPU and GPU figures it
+  shares out. On past days, apps that used under half a watt-hour are added up as *Other apps*,
+  so the file stays small; a year of it is kept.
+
 ## Settings
 
 Your settings live in `%LocalAppData%\PC Power Usage\config.json` (paste that into File Explorer's
@@ -353,6 +379,7 @@ falls back to its default.
 | `Co2KgPerKWh` | `0` | grid emission factor; `0` hides CO₂ |
 | `Theme` | `"auto"` | `auto` (light by day, dark when Windows is dark), `sand`, `sage` or `midnight` |
 | `GpuAwakeAlert` | `true` | a notification when the graphics card stays busy for 15 minutes while you're away |
+| `TrackApps` | `true` | share the power out between programs for the **Apps** page (`data\apps.csv`) |
 | `GameLaunchers` | all six | launchers to read games from: `steam`, `epic`, `gog`, `xbox`, `ubisoft`, `ea`; `[]` = none |
 | `GamesFolders` | `[]` | extra folders your games are installed in, one subfolder per game. See [Games](#games-play-time-per-game) |
 | `GamesIgnored` | `[]` | game names that are not tracked |
@@ -501,6 +528,7 @@ The folder holds:
 | `data\daily.csv` | one row per day: `Date,OnHours,CpuKWh,GpuKWh,WallKWh,IdleHours,IdleKWh,MonitorKWh,AwakeHours,AwakeKWh` (awake: idle with the graphics card busy, part of idle) |
 | `data\hourly.csv` | one row per hour the PC was on: `Date,Hour,WallKWh` (for the hour-of-day chart) |
 | `data\game-sessions.csv` | one row per game session: `Game,Start,End,Hours,WallKWh` (only once a game has been played) |
+| `data\apps.csv` | energy per app per day: `Date,App,CpuWh,GpuWh` (watt-hours at the wall, above idle; kept for 400 days) |
 | `data\alerts.txt` | budget alerts already sent, so they aren't repeated |
 | `data\logger.log` | start/stop and error messages; at 1 MB it's moved to `logger.old.log` |
 
@@ -544,8 +572,8 @@ so nothing is fetched from the internet.
 | File | What it is |
 |---|---|
 | `index.html`, `style.css` | the page shell and all styling, including the four themes |
-| `app.js` | the sidebar, page routing (`#overview`, `#bill`, `#games`, `#history`, `#settings`) and the refresh loop |
-| `overview.js`, `bill.js`, `games.js`, `history.js`, `settings.js` | one file per page |
+| `app.js` | the sidebar, page routing (`#overview`, `#bill`, `#games`, `#apps`, `#history`, `#settings`) and the refresh loop |
+| `overview.js`, `bill.js`, `games.js`, `apps.js`, `history.js`, `settings.js` | one file per page (the Apps page fetches `/api/apps` itself, while it's open) |
 | `ui.js` | shared pieces: cards, rows, charts, tooltips and saving settings |
 | `lib.js` | all the logic with no screen code (prices, bill periods, totals, history, per-game totals); this is what the Node tests run |
 
