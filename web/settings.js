@@ -532,7 +532,8 @@ function Calibration({ data, draft, apply }) {
 }
 
 // ---------- App (desktop app only) ----------
-// The app answers every message with its state: { type: 'app', version, startAtSignIn, checking, error }.
+// The app answers every message with its state:
+// { type: 'app', version, startAtSignIn, closeAction, checking, error }.
 function useDesktopApp() {
   const [app, setApp] = useState(null);
   useEffect(() => {
@@ -547,6 +548,16 @@ function useDesktopApp() {
   return app;
 }
 
+// What closing the window does. Same ids as CloseActions in desktop\Program.cs.
+const CLOSE_ACTIONS = [
+  { id: 'background', name: 'Go to the tray, and keep tracking after Exit',
+    note: 'Exit in the tray menu closes the app, but tracking carries on in the background until you sign out or shut down. To stop it, choose Stop tracking and exit in the same menu.' },
+  { id: 'tray', name: 'Go to the tray, and stop tracking on Exit',
+    note: 'Exit in the tray menu stops tracking too. Nothing runs until you open the app again.' },
+  { id: 'quit', name: 'Quit and stop tracking',
+    note: 'Closing the window stops tracking and closes the app, so it never stays in the tray.' },
+];
+
 function AppSettings({ app }) {
   if (!app) return html`<${Card} icon="home" title="Desktop app"><div class="empty">Loading…</div><//>`;
   return html`<${Card} icon="home" title="Desktop app" sub=${'Version ' + app.version} class="mb">
@@ -558,14 +569,30 @@ function AppSettings({ app }) {
           onChange=${on => desktop.postMessage({ type: 'setStartAtSignIn', on })} />
       </div>
       <div class="li">
+        <div class="grow"><b>When I close the window</b>
+          <div class="note">Also in the tray icon's menu.</div>
+          <div class="choices" role="radiogroup" aria-label="When I close the window">
+            ${CLOSE_ACTIONS.map(a => html`<label class="choice">
+              <input type="radio" name="close-action" checked=${app.closeAction === a.id}
+                onChange=${() => desktop.postMessage({ type: 'setCloseAction', value: a.id })} />
+              <span><b>${a.name}</b>${a.id === 'tray' && html` <span class="muted">(default)</span>`}<span class="note">${a.note}</span></span>
+            </label>`)}
+          </div></div>
+      </div>
+      <div class="li">
         <div class="grow"><b>Updates</b>
           <div class="note">Looks for a newer version on GitHub. This is the only time the app goes online.</div></div>
         <button type="button" disabled=${app.checking} onClick=${() => desktop.postMessage({ type: 'checkForUpdates' })}>
           ${app.checking ? 'Checking…' : 'Check for updates'}</button>
       </div>
     </div>
-    <p class="help">Closing this window keeps tracking in the tray: click the tray icon to open it again. To stop
-      tracking, right-click the tray icon and choose <b>Exit and stop tracking</b>.</p>
+    <p class="help">${app.closeAction === 'quit'
+      ? html`Closing this window stops tracking. While the app is open, the tray icon's menu has the same choices.`
+      : app.closeAction === 'background'
+        ? html`Closing this window keeps tracking in the tray: click the tray icon to open it again. Right-click it and
+            choose <b>Exit (tracking keeps running)</b> to close the app and leave tracking on.`
+        : html`Closing this window keeps tracking in the tray: click the tray icon to open it again. To stop
+            tracking, right-click the tray icon and choose <b>Exit and stop tracking</b>.`}</p>
     <p class="error" role="alert">${app.error || ''}</p>
   <//>`;
 }

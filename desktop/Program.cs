@@ -82,6 +82,25 @@ internal sealed class DesktopApp : ApplicationContext
     private bool checkingForUpdates;
     private bool readingNow;
     private Process? loggerLaunch;
+    // What closing the window does; see CloseActions. Kept in app.json in the data folder.
+    private string closeAction;
+    private readonly ToolStripMenuItem exitItem = new();
+    // Only with "keep tracking after Exit": a way to stop tracking without changing the choice.
+    private readonly ToolStripMenuItem stopItem = new("Stop tracking and exit");
+    private readonly ToolStripMenuItem closeMenu = new("When I close the window");
+
+    // The three choices for closing the window, with their tray menu wording:
+    //  background: the window goes to the tray; Exit closes the app and the logger keeps running.
+    //  tray:       the window goes to the tray; Exit stops tracking too. The default.
+    //  quit:       closing the window stops tracking and closes the app.
+    internal static readonly (string Id, string Name)[] CloseActions =
+    {
+        ("background", "Go to the tray, and keep tracking after Exit"),
+        ("tray", "Go to the tray, and stop tracking on Exit"),
+        ("quit", "Quit and stop tracking"),
+    };
+    private const string DefaultCloseAction = "tray";
+    private static string AppSettingsPath => Path.Combine(DataHome, "app.json");
 
     public DesktopApp(string root, bool fromStartup, EventWaitHandle showWindow)
     {
@@ -105,15 +124,18 @@ internal sealed class DesktopApp : ApplicationContext
         window.StartPosition = FormStartPosition.CenterScreen;
         window.ClientSize = new Size(1180, 760);
         window.MinimumSize = new Size(640, 440);
-        // Closing the window only hides it: tracking is the point of the app, so it keeps running
-        // in the tray. Stopping is a deliberate choice from the tray menu. Windows shutting down
-        // or signing out isn't held up.
-        window.FormClosing += (_, e) =>
+        // Closing the window hides it to the tray, unless the user chose "Quit and stop tracking"
+        // (Settings > App, or the tray menu). Windows shutting down or signing out isn't held up.
+        closeAction = ReadCloseAction();
+        window.FormClosing += async (_, e) =>
         {
             if (allowClose || e.CloseReason != CloseReason.UserClosing)
                 return;
             e.Cancel = true;
-            HideToTray();
+            if (closeAction == "quit")
+                await ExitAsync(stopTracking: true);
+            else
+                HideToTray();
         };
 
         // The window is just the dashboard. Launch at sign-in and Check for updates are on its
@@ -122,8 +144,19 @@ internal sealed class DesktopApp : ApplicationContext
         window.Controls.Add(status);
 
         // Clicking the tray icon opens the window, so the menu only needs what a click can't do.
-        trayMenu.Items.Add("Exit and stop tracking", null, async (_, _) => await StopAndExitAsync());
+        foreach (var (id, name) in CloseActions)
+        {
+            var item = new ToolStripMenuItem(name) { Tag = id };
+            item.Click += (_, _) => SetCloseAction(id);
+            closeMenu.DropDownItems.Add(item);
+        }
+        trayMenu.Items.Add(closeMenu);
+        exitItem.Click += async (_, _) => await ExitAsync(stopTracking: closeAction != "background");
+        trayMenu.Items.Add(exitItem);
+        stopItem.Click += async (_, _) => await ExitAsync(stopTracking: true);
+        trayMenu.Items.Add(stopItem);
         trayMenu.Items.Add(new ToolStripSeparator());
+        ShowCloseAction();
         nowItem.Font = new Font(trayMenu.Font, FontStyle.Bold);
         trayMenu.Items.Add(nowItem);
         trayMenu.Opening += async (_, _) =>
@@ -294,8 +327,59 @@ internal sealed class DesktopApp : ApplicationContext
             return;
         trayHintShown = true;
         tray.ShowBalloonTip(5000, AppName,
-            "Still tracking in the background. Click this icon to open the dashboard, or right-click it to stop.",
+            "Still tracking in the background. Click this icon to open the dashboard, or right-click it for more.",
             ToolTipIcon.Info);
+    }
+
+    // app.json: { "CloseAction": "background" | "tray" | "quit" }. Anything else, or no file, is the default.
+    private static string ReadCloseAction()
+    {
+        try
+        {
+            if (File.Exists(AppSettingsPath))
+            {
+                using var json = JsonDocument.Parse(File.ReadAllText(AppSettingsPath));
+                if (json.RootElement.ValueKind == JsonValueKind.Object
+                    && json.RootElement.TryGetProperty("CloseAction", out var value)
+                    && value.ValueKind == JsonValueKind.String
+                    && Array.Exists(CloseActions, a => a.Id == value.GetString()))
+                    return value.GetString()!;
+            }
+        }
+        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException) { }
+        return DefaultCloseAction;
+    }
+
+    // Saves the choice (a .tmp file swapped in, so a crash can't leave half a file) and updates the
+    // tray menu. Returns an error message for the Settings page, or null.
+    private string? SetCloseAction(string id)
+    {
+        if (!Array.Exists(CloseActions, a => a.Id == id))
+            return "Unknown choice for closing the window.";
+        try
+        {
+            Directory.CreateDirectory(DataHome);
+            string tmp = AppSettingsPath + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(new { CloseAction = id }, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(tmp, AppSettingsPath, overwrite: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return $"Couldn't save the choice: {error.Message}";
+        }
+        closeAction = id;
+        ShowCloseAction();
+        PostAppState();
+        return null;
+    }
+
+    // Ticks the chosen item in the tray's "When I close the window" menu, and names what Exit does.
+    private void ShowCloseAction()
+    {
+        foreach (ToolStripMenuItem item in closeMenu.DropDownItems)
+            item.Checked = (string)item.Tag! == closeAction;
+        exitItem.Text = closeAction == "background" ? "Exit (tracking keeps running)" : "Exit and stop tracking";
+        stopItem.Visible = closeAction == "background";
     }
 
     // Reads the logger's latest reading for the tray menu. /api/now is a few dozen bytes, unlike
@@ -337,6 +421,7 @@ internal sealed class DesktopApp : ApplicationContext
             || source.Scheme != dashboard.Scheme || source.Authority != dashboard.Authority)
             return;
         string? type = null;
+        string? value = null;
         bool on = false;
         try
         {
@@ -346,6 +431,8 @@ internal sealed class DesktopApp : ApplicationContext
                 if (message.RootElement.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String)
                     type = t.GetString();
                 on = message.RootElement.TryGetProperty("on", out var o) && o.ValueKind == JsonValueKind.True;
+                if (message.RootElement.TryGetProperty("value", out var v) && v.ValueKind == JsonValueKind.String)
+                    value = v.GetString();
             }
         }
         catch (JsonException)
@@ -370,6 +457,9 @@ internal sealed class DesktopApp : ApplicationContext
                     error = $"Couldn't change Launch at sign-in: {failure.Message}";
                 }
                 break;
+            case "setCloseAction":
+                error = SetCloseAction(value ?? "");
+                break;
             case "checkForUpdates":
                 PostAppState(checking: true);
                 await CheckForUpdatesAsync();
@@ -380,7 +470,8 @@ internal sealed class DesktopApp : ApplicationContext
         PostAppState(error: error);
     }
 
-    // Tells the Settings page the app's state: { type: "app", version, startAtSignIn, checking, error }.
+    // Tells the Settings page the app's state:
+    // { type: "app", version, startAtSignIn, closeAction, checking, error }.
     private void PostAppState(bool checking = false, string? error = null)
     {
         if (exiting || window.IsDisposed || browser.CoreWebView2 is null)
@@ -390,6 +481,7 @@ internal sealed class DesktopApp : ApplicationContext
             type = "app",
             version = Version,
             startAtSignIn = StartsThisCopyAtSignIn(),
+            closeAction,
             checking = checking || checkingForUpdates,
             error
         }));
@@ -465,12 +557,14 @@ internal sealed class DesktopApp : ApplicationContext
         }
     }
 
-    private async Task StopAndExitAsync()
+    // Closes the app. With stopTracking the logger is stopped first (it saves today's totals);
+    // without it the logger keeps running on its own, and opening the app again picks it up.
+    private async Task ExitAsync(bool stopTracking)
     {
         if (exiting)
             return;
         exiting = true;
-        if (await StopLoggerAsync(loggerLaunch))
+        if (!stopTracking || await StopLoggerAsync(loggerLaunch))
         {
             allowClose = true;
             activationTimer.Stop();

@@ -104,11 +104,21 @@ Windows already has.
   monitoring in the Windows tray when you sign in. If `install.ps1` already starts the logger
   from the same folder at sign-in, that shortcut is carried over to the desktop app. A shortcut
   for another copy is left alone.
-- **Closing the window keeps monitoring** in the Windows tray. Click the tray icon to reopen the
-  dashboard.
+- **When I close the window** (in **Settings > App**, and in the tray icon's menu) decides what
+  closing the window does:
+
+  | Choice | Closing the window | **Exit** in the tray menu |
+  |---|---|---|
+  | **Go to the tray, and keep tracking after Exit** | goes to the tray | closes the app; tracking carries on in the background until you sign out or shut down. The tray menu also has **Stop tracking and exit** |
+  | **Go to the tray, and stop tracking on Exit** (default) | goes to the tray | stops tracking and closes the app |
+  | **Quit and stop tracking** | stops tracking and closes the app | stops tracking and closes the app |
+
+  Click the tray icon to reopen the dashboard. Opening the app while tracking still runs in
+  the background picks it up again. Stopping always saves your totals first. The choice is kept
+  in `app.json` in the same folder as your settings.
 - **Right-click the tray icon** to see what the PC is drawing right now (wall, CPU and GPU
-  watts, updated while the menu is open), or to stop: **Exit and stop tracking** saves your
-  totals first. Turn off **Launch at sign-in** to keep it stopped the next time you sign in.
+  watts, updated while the menu is open), to change the choice above, or to exit. Turn off
+  **Launch at sign-in** to keep it stopped the next time you sign in.
 - **It stays offline.** The window only opens the dashboard on this PC, and the WebView2
   SmartScreen check, which would send page addresses to Microsoft, is turned off.
 
@@ -512,7 +522,8 @@ asleep isn't counted.
 ## Your data
 
 Everything stays on your PC in `%LocalAppData%\PC Power Usage\`: your settings in `config.json`,
-and your history in `data\`. It's kept apart from the app, so updating, reinstalling or deleting
+and your history in `data\`. The desktop app adds `app.json` (what closing its window does) and
+`WebView2\` (its window's browser profile). It's kept apart from the app, so updating, reinstalling or deleting
 the app or this checkout never touches it.
 
 **Moving from an older version:** older versions kept `config.json` and `data\` next to the
