@@ -331,7 +331,7 @@ export const sessCost = (config, s) => costOf(config, s[1].slice(0, 10), s[4], +
 // What held a game back, from load figures in hours (a session's, or several added up): the
 // time with a reading, the time the graphics card was flat out, and the time one processor core
 // was instead. gpuUse / coreUse are the averages (%). null with under a minute of readings
-// (older sessions, or no NVIDIA card). kind: 'gpu' | 'cpu' | 'capped' (neither flat out: a
+// (older sessions, or no graphics card read). kind: 'gpu' | 'cpu' | 'capped' (neither flat out: a
 // frame-rate cap or V-Sync, or a light game) when it held for at least half the time, else 'mixed'.
 export function limitOf(meas, gpu, cpu, gpuUse, coreUse) {
   if (!(meas >= 1 / 60)) return null;

@@ -33,7 +33,7 @@ a live dashboard in its own window, or in your browser at **http://localhost:478
   Windows notification when the bill is heading over your budget.
 - Keeps everything in plain CSV files you can open in Excel. **Fully offline.**
 
-> It's an **estimate**. GPU power is measured by the NVIDIA driver; CPU and the rest of the
+> It's an **estimate**. GPU power is measured by the NVIDIA or AMD driver; CPU and the rest of the
 > system are modelled. For exact figures use a plug-in wall power meter, which is also
 > the best way to tune the settings below.
 
@@ -50,8 +50,8 @@ a live dashboard in its own window, or in your browser at **http://localhost:478
   and `config.json` (your settings and prices). It's outside the app and the git checkout, so
   updates can't touch it and it can't be committed or pushed by accident.
 - **No admin rights or drivers.** It reads Windows' own performance counters, the time since
-  your last keyboard/mouse input, and the NVIDIA driver's `nvidia-smi` tool. Nothing is
-  installed at system level.
+  your last keyboard/mouse input, and the graphics driver's own tools (NVIDIA's `nvidia-smi`,
+  or the AMD driver's `atiadlxx.dll` library). Nothing is installed at system level.
 - **Game tracking only looks at your games.** The logger reads the game lists the launchers keep
   on this PC (files and registry entries) and your games folders, then checks the names of
   running programs against the programs of those games.
@@ -73,8 +73,8 @@ format and are never contacted.
 ## Requirements
 
 - Windows 10 or 11 with **Windows PowerShell 5.1** (built in)
-- An **NVIDIA GPU** for measured GPU power (optional: without `nvidia-smi` the GPU reads 0 W
-  and everything else still works)
+- An **NVIDIA or AMD graphics card** for measured GPU power (optional: without one the GPU reads
+  0 W and everything else still works). AMD support is new: see [AMD graphics cards](#amd-graphics-cards)
 
 ## Windows desktop app
 
@@ -249,7 +249,7 @@ to its own idle draw. If it keeps drawing at least 40 W, and at least 3 times th
 reading it has given, something is still running on it: a game left open in a menu, a render,
 a miner. The dashboard shows it live and adds it up per period. After 15 minutes of it, a
 Windows notification says so, once per time away (turn it off in **Settings > Your PC >
-Tracking**). This needs a GPU the logger can read (NVIDIA for now).
+Tracking**). This needs a GPU the logger can read (NVIDIA or AMD).
 
 ### The monitor
 
@@ -348,7 +348,7 @@ before you set this up can't be recovered: Windows doesn't record how long progr
 
 Each session, and each game overall, shows what set the pace while it ran (**Held back by** on
 the Games page; hover it for the figures). At every reading while a game runs, the logger looks
-at how busy the graphics card is (from the NVIDIA driver, in the same call as its power) and
+at how busy the graphics card is (from the NVIDIA or AMD driver, in the same call as its power) and
 how busy the **busiest processor core** is:
 
 | Reading | Counts as |
@@ -359,7 +359,7 @@ how busy the **busiest processor core** is:
 
 The one that held for at least half the time is shown, or **Mixed**. It's a rough hint for
 people who tune or benchmark their games, not a measurement of frame times, and it needs an
-NVIDIA card. Sessions recorded before this was added show no verdict.
+NVIDIA or AMD card. Sessions recorded before this was added show no verdict.
 
 ## Apps: power per program
 
@@ -451,12 +451,33 @@ While HWiNFO is open you can also check your max: run something that loads every
 
 - **NVIDIA:** nothing to do, it's measured. Check by running `nvidia-smi` in a terminal:
   it should show a power reading.
-- **AMD / Intel GPU:** not measured yet, so it reads 0 W. As a rough workaround, add your
+- **AMD:** measured through the Radeon driver, nothing to do. See below: this is new.
+- **Intel Arc GPU:** not measured yet, so it reads 0 W. As a rough workaround, add your
   GPU as a part on **Settings > Your PC** with its typical draw: idle is around 10-30 W for most
   desktop cards. HWiNFO
   shows the real value as **GPU Power** / **Total Board Power**. This is a fixed guess and
   won't follow gaming load.
 - **Integrated graphics only:** already included in the CPU's power, nothing to add.
+
+#### AMD graphics cards
+
+The logger reads AMD cards through the AMD driver's own library (`atiadlxx.dll`, installed with
+every Radeon driver), the same figures AMD Software's performance overlay shows: the card's power
+and how busy it is. Integrated Radeon graphics (in many Ryzen processors) is skipped, because its
+power is part of the processor's, which is already estimated. With both an NVIDIA and an AMD
+card, both are added up.
+
+**This is new and hasn't been tried on many AMD cards yet.** `data\logger.log` says what was
+found when the logger starts, for example:
+
+```
+AMD graphics: AMD Radeon RX 7800 XT: reading power, now 18 W, 2% busy
+```
+
+If your card isn't found, reads 0 W, or the figure is far from what AMD Software or HWiNFO
+shows, please [open an issue](https://github.com/kedarlin/pc-power-usage/issues/new/choose) with
+those log lines, your card and your driver version. Older cards and drivers (before the
+Radeon RX 5000 series, roughly) may not report power this way.
 
 ### 3. Rest of the system: `Parts` and `OtherWatts`
 
@@ -528,7 +549,7 @@ Every `SampleSeconds`:
 
 | Part | Where it comes from |
 |---|---|
-| GPU | measured: board power from the NVIDIA driver (`nvidia-smi`), summed over all NVIDIA GPUs |
+| GPU | measured: board power from the NVIDIA driver (`nvidia-smi`) and the AMD driver (`atiadlxx.dll`), summed over every card read; integrated graphics is left to the CPU figure |
 | CPU | **estimated**: `idle + (max - idle) x CPU usage %`. Reading real CPU package power needs a kernel driver, which this tool deliberately avoids |
 | Rest of system | fixed: `OtherWatts` plus every part in `Parts` |
 | Monitor | `MonitorWatts` while you're at the PC, 0 while idle |
@@ -618,7 +639,7 @@ page, `config.json` and the logger never disagree.
 - **One thread, one loop:** waits up to 250 ms for a dashboard request, then takes a sample
   or saves if one is due. No background jobs or runspaces.
 - **Sampling:** CPU usage comes from the `% Processor Utility` performance counter (the same
-  figure Task Manager shows), and GPU power from `nvidia-smi`. A gap of more than
+  figure Task Manager shows), and GPU power from `nvidia-smi` and the AMD driver. A gap of more than
   4 x `SampleSeconds` between samples is treated as sleep and not billed.
 - **Idle detection:** Windows' `GetLastInputInfo` gives the time since the last keyboard or
   mouse input in your session. It's a small piece of C# compiled once at startup with
@@ -702,7 +723,7 @@ Things to keep in mind:
 ### Ideas for contributions
 
 - Measured CPU power where it's available without a kernel driver
-- AMD / Intel GPU support
+- Intel GPU support, and reports from AMD card owners (see [AMD graphics cards](#amd-graphics-cards))
 - CSV / PDF export of a bill period from the dashboard
 
 ## Contributing

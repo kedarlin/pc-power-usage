@@ -1,7 +1,7 @@
 <#
   Power usage logger.
 
-  Every few seconds it reads GPU power from the NVIDIA driver (nvidia-smi), estimates CPU
+  Every few seconds it reads GPU power from the NVIDIA or AMD driver, estimates CPU
   power from CPU usage, adds an allowance for the rest of the system, PSU losses and
   (optionally) the monitor, and accumulates energy per day and per hour into data\.
   It also notices when you're away from the keyboard, warns you when the bill is heading over
@@ -289,31 +289,111 @@ $Apps = Read-DataFile $AppsPath ${function:ConvertFrom-AppsCsv}
 # ---- sensors ------------------------------------------------------------------------------
 
 $NvidiaSmi = (Get-Command nvidia-smi.exe -ErrorAction SilentlyContinue).Source
-if (-not $NvidiaSmi) { Write-Log 'nvidia-smi not found; GPU power will read as 0 W' }
 
-# Board power reported by the NVIDIA driver, summed over all NVIDIA GPUs, and how busy the
-# busiest one is (%), from the same call: @{ Watts; Util } ($null Util if not reported).
-# $null if unavailable.
-function Get-GpuReading {
-    if (-not $NvidiaSmi) { return $null }
+# AMD graphics cards, through the driver's own library (atiadlxx.dll, installed with every
+# Radeon driver; nothing else to install). Each separate graphics card that reports its power
+# is read; integrated Radeon graphics is skipped, because its power is part of the processor's,
+# which is already estimated. NEW AND UNTESTED ON REAL AMD CARDS: the log lists what was found,
+# so a report can say what the driver gave.
+$AmdOk = $false
+if (Test-Path (Join-Path $env:SystemRoot 'System32\atiadlxx.dll')) {
     try {
-        $total = 0.0
-        $any = $false
-        $util = $null
-        foreach ($line in @(& $NvidiaSmi --query-gpu=power.draw,utilization.gpu --format=csv,noheader,nounits 2>$null)) {
-            $parts = ([string]$line).Split(',')
-            $w = 0.0; $u = 0.0
-            if ([double]::TryParse($parts[0].Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$w)) {
-                $total += $w
-                $any = $true
+        Add-Type -Namespace PowerUsage -Name Adl -MemberDefinition @'
+public delegate IntPtr MallocCallback(int size);
+[DllImport("atiadlxx.dll")] static extern int ADL2_Main_Control_Create(MallocCallback callback, int connectedOnly, out IntPtr context);
+[DllImport("atiadlxx.dll")] static extern int ADL2_Adapter_NumberOfAdapters_Get(IntPtr context, out int count);
+[DllImport("atiadlxx.dll")] static extern int ADL2_Adapter_AdapterInfo_Get(IntPtr context, IntPtr info, int size);
+[DllImport("atiadlxx.dll")] static extern int ADL2_Adapter_ASICFamilyType_Get(IntPtr context, int adapter, out int types, out int valid);
+[DllImport("atiadlxx.dll")] static extern int ADL2_New_QueryPMLogData_Get(IntPtr context, int adapter, IntPtr output);
+static readonly MallocCallback alloc = size => Marshal.AllocHGlobal(size);   // kept alive for the driver
+static IntPtr context;
+static readonly IntPtr log = Marshal.AllocHGlobal(4 + 256 * 8);   // ADLPMLogDataOutput: size, then 256 x { supported, value }
+const int AdapterInfoSize = 1572, AsicPower = 23, GfxActivity = 19, Integrated = 2;
+public static System.Collections.Generic.List<int> Cards = new System.Collections.Generic.List<int>();
+
+// Finds the cards to read. Returns one line per AMD adapter, for the log.
+public static string[] Init() {
+    var notes = new System.Collections.Generic.List<string>();
+    int count;
+    if (ADL2_Main_Control_Create(alloc, 1, out context) != 0) return new[] { "AMD driver library didn't start" };
+    if (ADL2_Adapter_NumberOfAdapters_Get(context, out count) != 0 || count <= 0) return new[] { "AMD driver reports no adapters" };
+    IntPtr info = Marshal.AllocHGlobal(AdapterInfoSize * count);
+    try {
+        if (ADL2_Adapter_AdapterInfo_Get(context, info, AdapterInfoSize * count) != 0) return new[] { "AMD adapter list unavailable" };
+        var buses = new System.Collections.Generic.HashSet<int>();
+        for (int i = 0; i < count; i++) {
+            IntPtr a = info + i * AdapterInfoSize;
+            int index = Marshal.ReadInt32(a, 4), bus = Marshal.ReadInt32(a, 264), vendor = Marshal.ReadInt32(a, 276);
+            string name = Marshal.PtrToStringAnsi(a + 280);
+            // Each card is listed once per display output: read it once.
+            if ((vendor != 1002 && vendor != 0x1002) || !buses.Add(bus)) continue;
+            int types, valid;
+            if (ADL2_Adapter_ASICFamilyType_Get(context, index, out types, out valid) == 0 && (types & valid & Integrated) != 0) {
+                notes.Add(name + ": integrated graphics, counted with the processor");
+                continue;
             }
-            if ($parts.Count -gt 1 -and [double]::TryParse($parts[1].Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$u)) {
-                if ($null -eq $util -or $u -gt $util) { $util = $u }
-            }
+            int[] r = Read(index);
+            if (r == null) { notes.Add(name + ": the driver gives no power reading (it may be too old, or the card too old)"); continue; }
+            Cards.Add(index);
+            notes.Add(name + ": reading power, now " + r[0] + " W" + (r[1] >= 0 ? ", " + r[1] + "% busy" : ""));
         }
-        if ($any) { return @{ Watts = $total; Util = $util } }
-    } catch { }
-    $null
+    } finally { Marshal.FreeHGlobal(info); }
+    if (notes.Count == 0) notes.Add("no AMD graphics found");
+    return notes.ToArray();
+}
+
+// { watts, busy % or -1 }, or null if the card gives no power reading.
+public static int[] Read(int adapter) {
+    if (ADL2_New_QueryPMLogData_Get(context, adapter, log) != 0) return null;
+    if (Marshal.ReadInt32(log, 4 + AsicPower * 8) == 0) return null;
+    int watts = Marshal.ReadInt32(log, 4 + AsicPower * 8 + 4);
+    int busy = Marshal.ReadInt32(log, 4 + GfxActivity * 8) != 0 ? Marshal.ReadInt32(log, 4 + GfxActivity * 8 + 4) : -1;
+    return new[] { watts, busy };
+}
+'@
+        foreach ($note in [PowerUsage.Adl]::Init()) { Write-Log "AMD graphics: $note" }
+        $AmdOk = [PowerUsage.Adl]::Cards.Count -gt 0
+    } catch { Write-Log "AMD graphics: couldn't read the driver: $_" }
+}
+if (-not $NvidiaSmi -and -not $AmdOk) { Write-Log 'no NVIDIA or AMD graphics card to read; GPU power will read as 0 W' }
+
+# Graphics card power at the board, summed over every card read (NVIDIA through nvidia-smi, AMD
+# through its driver), and how busy the busiest one is (%):
+# @{ Watts; Util ($null if not reported); Source ('nvidia', 'amd' or 'nvidia+amd') }. $null if none.
+function Get-GpuReading {
+    $total = 0.0; $util = $null; $sources = @()
+    if ($NvidiaSmi) {
+        try {
+            $any = $false
+            foreach ($line in @(& $NvidiaSmi --query-gpu=power.draw,utilization.gpu --format=csv,noheader,nounits 2>$null)) {
+                $parts = ([string]$line).Split(',')
+                $w = 0.0; $u = 0.0
+                if ([double]::TryParse($parts[0].Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$w)) {
+                    $total += $w
+                    $any = $true
+                }
+                if ($parts.Count -gt 1 -and [double]::TryParse($parts[1].Trim(), [Globalization.NumberStyles]::Float, $Inv, [ref]$u)) {
+                    if ($null -eq $util -or $u -gt $util) { $util = $u }
+                }
+            }
+            if ($any) { $sources += 'nvidia' }
+        } catch { }
+    }
+    if ($AmdOk) {
+        try {
+            $any = $false
+            foreach ($card in [PowerUsage.Adl]::Cards) {
+                $r = [PowerUsage.Adl]::Read($card)
+                if (-not $r) { continue }
+                $total += $r[0]
+                $any = $true
+                if ($r[1] -ge 0 -and ($null -eq $util -or $r[1] -gt $util)) { $util = [double]$r[1] }
+            }
+            if ($any) { $sources += 'amd' }
+        } catch { }
+    }
+    if (-not $sources.Count) { return $null }
+    @{ Watts = $total; Util = $util; Source = ($sources -join '+') }
 }
 
 # '% Processor Utility' matches Task Manager's CPU figure; the older counter is a fallback.
@@ -705,7 +785,7 @@ function Add-Sample {
     $playing = @()
     try {
         $playing = @(Get-RunningGames)
-        # What limits the game needs both figures; without GPU use (no NVIDIA card) it isn't recorded.
+        # What limits the game needs both figures; without GPU use (no card read) it isn't recorded.
         $load = $null
         if ($playing.Count) {
             $top = Get-TopCoreUtil
@@ -717,7 +797,7 @@ function Add-Sample {
 
     $ms = [double][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $script:Live = @{ T = $ms; CpuW = $cpuW; GpuW = $gpuW; MonW = $monW; WallW = $wallW; CpuUtil = $util
-                      GpuOk = ($null -ne $gpu); Idle = $idle; IdleSec = $idleSec; Playing = $playing
+                      GpuOk = ($null -ne $gpu); GpuSource = $(if ($gpuRead) { $gpuRead.Source } else { '' }); Idle = $idle; IdleSec = $idleSec; Playing = $playing
                       Awake = $awake; AwakeSec = $(if ($awake) { ($nowUtc - $script:AwakeSinceUtc).TotalSeconds } else { 0.0 }) }
     $histT.Add($ms); $histCpu.Add($cpuW); $histGpu.Add($gpuW); $histWall.Add($wallW)
     while ($histT.Count -gt 0 -and $histT[0] -lt $ms - $HistoryMs) {
@@ -741,7 +821,7 @@ function Get-NowJson {
     if (-not $Live) { return 'null' }
     '{"t":' + (Num $Live.T 0) + ',"cpuW":' + (Num $Live.CpuW 1) + ',"gpuW":' + (Num $Live.GpuW 1) +
         ',"monW":' + (Num $Live.MonW 1) + ',"wallW":' + (Num $Live.WallW 1) + ',"cpuUtil":' + (Num $Live.CpuUtil 1) +
-        ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) +
+        ',"gpuOk":' + (JsonBool $Live.GpuOk) + ',"gpuSource":"' + $Live.GpuSource + '","idle":' + (JsonBool $Live.Idle) + ',"idleSec":' + (Num $Live.IdleSec 0) +
         ',"gpuAwake":' + (JsonBool $Live.Awake) + ',"awakeSec":' + (Num $Live.AwakeSec 0) +
         ',"playing":[' + (@($Live.Playing | ForEach-Object { ConvertTo-JsonString $_ }) -join ',') + ']}'
 }

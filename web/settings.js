@@ -8,6 +8,7 @@ import { dateKey, parseKey, fmtDay, fmtW, fmtHour, inBand, calibrate, SOURCE_NAM
 // The desktop app shows the dashboard in WebView2, which gives the page this message channel to
 // the app. In a normal browser it's missing, and so is the App tab.
 const desktop = window.chrome && window.chrome.webview;
+const GPU_DRIVERS = { nvidia: 'NVIDIA', amd: 'AMD', 'nvidia+amd': 'NVIDIA and AMD' };
 
 const TABS = [
   { id: 'look', name: 'Look' },
@@ -391,8 +392,9 @@ function PcSettings({ data, refresh }) {
 
       <div class="section-title">Graphics card (GPU)</div>
       <p class="help">${now && now.gpuOk
-        ? html`Measured by the NVIDIA driver, so there's nothing to set. Right now: <b>${fmtW(now.gpuW)}</b>.`
-        : 'No NVIDIA graphics card was found, so the GPU counts as 0 W. Other graphics cards can’t be read yet: to count one, add it as a part below with its typical power.'}</p>
+        ? html`Measured by the ${GPU_DRIVERS[now.gpuSource] || 'graphics'} driver, so there's nothing to set. Right now: <b>${fmtW(now.gpuW)}</b>.
+            ${(now.gpuSource || '').includes('amd') && ' Reading AMD cards is new: if the figure looks wrong next to a power meter or AMD’s own software, please report it on the project’s GitHub page.'}`
+        : 'No NVIDIA or AMD graphics card could be read, so the GPU counts as 0 W. Intel graphics can’t be read yet: to count a card, add it as a part below with its typical power.'}</p>
 
       <div class="section-title">Parts and accessories</div>
       <p class="help">Things the PC powers, inside the case or over USB. Fill in the ones you want counted; an empty box
